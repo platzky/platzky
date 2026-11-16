@@ -1,9 +1,12 @@
 """Blueprint for blog functionality including posts, pages, and comments."""
 
 import logging
+import mimetypes
 import re
 from collections.abc import Callable
+from email.utils import format_datetime
 from os.path import dirname
+from urllib.parse import urlparse
 
 from flask import Blueprint, abort, make_response, render_template, request
 from werkzeug.wrappers import Response
@@ -14,12 +17,27 @@ from platzky.db.blog_repository import BlogRepository
 from platzky.db.exceptions import ReadOnlyStorageError
 from platzky.models import LanguageCode, Page, Post
 from platzky.shortcodes import ShortcodeError
-from platzky.sitemap import SitemapEntry, UrlFor, single_url
+from platzky.sitemap import SitemapEntry, UrlFor
 from platzky.text_format import MARKDOWN
 
 from . import comment_form
 
 logger = logging.getLogger(__name__)
+
+
+_DEFAULT_IMAGE_TYPE = "image/jpeg"
+
+
+def image_mime_type(url: str) -> str:
+    """Guess the media type of an image from the extension in its URL.
+
+    Args:
+        url: Image URL, absolute or relative, possibly with a query string
+
+    Returns:
+        The media type for the extension, or image/jpeg when it is unknown
+    """
+    return mimetypes.guess_type(urlparse(url).path)[0] or _DEFAULT_IMAGE_TYPE
 
 
 def _abort_unless_in_language(content: Post | Page, language: LanguageCode) -> None:
@@ -87,7 +105,11 @@ def create_blog_blueprint(
             for page in blog_repository.pages.get_all(lang)
         ]
 
-    @blog.route("/", methods=["GET"], multilang=True, sitemap_provider=single_url)
+    def index_entries(lang: LanguageCode, url: UrlFor) -> list[SitemapEntry]:
+        """List the blog index for the sitemap in a language with posts, which it 404s without."""
+        return [SitemapEntry(url())] if blog_repository.posts.has_any(lang) else []
+
+    @blog.route("/", methods=["GET"], multilang=True, sitemap_provider=index_entries)
     def all_posts() -> str:
         """Display all blog posts for the current language.
 
@@ -114,7 +136,13 @@ def create_blog_blueprint(
         """
         lang = locale_func()
         response = make_response(
-            render_template("feed.xml", posts=blog_repository.posts.get_all(lang))
+            render_template(
+                "feed.xml",
+                posts=blog_repository.posts.get_all(lang),
+                blog_meta=blog_repository.get_meta(lang),
+                rfc822=format_datetime,
+                image_mime_type=image_mime_type,
+            )
         )
         response.headers["Content-Type"] = "application/xml"
         return response
@@ -187,6 +215,7 @@ def create_blog_blueprint(
         return render_template(
             "page.html",
             title=page.title,
+            excerpt=page.excerpt,
             css=page.css,
             # Vouched for, as a post body is.
             content=content_transformer(ContentSource(page.contentInMarkdown, MARKDOWN), PAGE),

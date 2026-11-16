@@ -93,6 +93,10 @@ class TestPosts:
     ):
         assert repository.posts.get_all("de") == []
 
+    def test_has_any_only_counts_posts_in_the_language(self, repository: JsonBlogRepository):
+        assert repository.posts.has_any("pl") is True
+        assert repository.posts.has_any("de") is False
+
     def test_get_returns_existing_comments_with_author_text_and_date(self):
         data = sample_data()
         data["blog"]["posts"][0]["comments"] = [

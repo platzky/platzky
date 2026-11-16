@@ -85,6 +85,10 @@ class BlogRepositoryContract(ABC):
 
         assert posts == [Post.model_validate(POST), Post.model_validate({**POST, "slug": "second"})]
 
+    def test_has_any_tells_whether_there_are_posts(self):
+        assert self.make_repository(posts=[POST]).posts.has_any("en") is True
+        assert self.make_repository().posts.has_any("en") is False
+
     def test_get_by_tag_returns_full_posts(self):
         repository = self.make_repository(posts=[POST])
 

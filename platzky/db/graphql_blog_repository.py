@@ -195,6 +195,25 @@ class _GraphQLPostRepository(PostRepository):
         return [Post.model_validate(_standardize_post(post)) for post in raw_ql_posts]
 
     @override
+    def has_any(self, lang: LanguageCode) -> bool:
+        """Tell whether a language has any post, without reading the posts.
+
+        Args:
+            lang: Language code (e.g., 'en', 'pl').
+
+        Returns:
+            True if at least one post is in that language.
+        """
+        first_post = gql("""
+            query MyQuery($lang: Lang!) {
+              posts(where: {language: $lang}, first: 1, stage: PUBLISHED) {
+                id
+              }
+            }
+            """)
+        return bool(self._get_client().execute(first_post, variable_values={"lang": lang})["posts"])
+
+    @override
     def get_by_tag(self, tag: str, lang: LanguageCode) -> list[Post]:
         """Retrieve posts filtered by tag and language.
 

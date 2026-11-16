@@ -84,6 +84,15 @@ class TestMongoBlogRepository:
 
         posts.find.assert_called_once_with({"language": "en"})
 
+    def test_has_any_post_queries_by_language_for_the_id_alone(
+        self, blog: MongoBlogRepository, posts: Mock
+    ):
+        posts.find_one.return_value = None
+
+        blog.posts.has_any("en")
+
+        posts.find_one.assert_called_once_with({"language": "en"}, {"_id": 1})
+
     def test_get_post_queries_by_slug(self, blog: MongoBlogRepository, posts: Mock):
         posts.find_one.return_value = POST
 

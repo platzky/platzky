@@ -137,6 +137,18 @@ class TestPosts:
         ]
         mock_client.execute.assert_called_once()
 
+    def test_has_any_asks_for_the_id_of_one_published_post_in_the_language(
+        self, repository: GraphQLBlogRepository, mock_client: Mock
+    ):
+        mock_client.execute.return_value = {"posts": []}
+
+        repository.posts.has_any("pl")
+
+        assert mock_client.execute.call_args.kwargs["variable_values"] == {"lang": "pl"}
+        query = str(mock_client.execute.call_args.args[0])
+        assert "posts(where: {language: $lang}, first: 1, stage: PUBLISHED)" in query
+        assert "contentInRichText" not in query
+
     def test_get_by_tag_returns_full_posts(
         self, repository: GraphQLBlogRepository, mock_client: Mock
     ):
