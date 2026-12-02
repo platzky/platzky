@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from abc import ABC
 from collections.abc import Iterable, Mapping
-from typing import ClassVar, cast
+from types import MappingProxyType
+from typing import cast
 
 import jinja2.ext
 from markupsafe import Markup, escape
@@ -51,13 +52,14 @@ class ContentTransformerPluginBase(PluginBase, ABC):
     routing — ``Engine.may_transform`` decides, not the plugin, so widening
     ``accepted_content_types`` cannot widen the site owner's grant.
 
-    Declare ``shortcodes`` to register shortcode tags; they are applied automatically by
-    ``Engine.transform_content``, which is the only thing that runs a plugin — a plugin
-    never transforms content itself, because running one is the registry's job and the
-    gate is where it makes its decision. An application rendering a *stored value*
-    through ``Shortcode.render_value`` bypasses ``transform_content`` entirely, so it
-    must take its shortcodes from ``Engine.shortcodes_for`` to stay behind the same
-    gate rather than reading ``shortcodes`` off loaded plugins itself.
+    Declare ``shortcodes`` to register shortcode tags — on the class, or in ``__init__`` when a
+    shortcode needs the plugin's config or state, which it is then handed directly. They are
+    applied automatically by ``Engine.transform_content``, which is the only thing that runs a
+    plugin — a plugin never transforms content itself, because running one is the registry's
+    job and the gate is where it makes its decision. An application rendering a *stored value*
+    through ``Shortcode.render_value`` bypasses ``transform_content`` entirely, so it must take
+    its shortcodes from ``Engine.shortcodes_for`` to stay behind the same gate rather than
+    reading ``shortcodes`` off loaded plugins itself.
 
     Override ``transform_text`` to
     apply plain-text transformations — the framework guarantees that
@@ -96,7 +98,7 @@ class ContentTransformerPluginBase(PluginBase, ABC):
                     f"site owner can read when deciding whether to grant it."
                 )
 
-    shortcodes: ClassVar[dict[str, Shortcode]] = {}
+    shortcodes: Mapping[str, Shortcode] = MappingProxyType({})
 
     def transform_text(self, text: str) -> str:
         """Apply plain-text transformation to a non-tag content segment.

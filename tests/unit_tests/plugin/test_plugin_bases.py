@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, ClassVar
 from unittest import mock
 
@@ -66,6 +67,7 @@ def _app_with_plugin(
     plugin_class: type,
     extra_content_types: tuple[ContentType, ...] = (),
     also_granted: tuple[str, ...] = (),
+    plugin_config: Mapping[str, Any] = MappingProxyType({}),
 ) -> Engine:
     """Load a single plugin via a mocked entry point and return the fully configured app.
 
@@ -76,7 +78,7 @@ def _app_with_plugin(
     base_config_data["DB"]["DATA"]["plugins"] = {
         name: {
             "is_active": True,
-            "config": {},
+            "config": dict(plugin_config),
             "allowed_content_types": [
                 *BUILTIN_CONTENT_TYPES,
                 *extra_content_types,
@@ -242,7 +244,7 @@ class ShoutFilter(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"shout": _ShoutShortcode()}
+    shortcodes = MappingProxyType({"shout": _ShoutShortcode()})
 
 
 class TestContentTransformerPluginBase:
@@ -299,13 +301,13 @@ class TestContentTransformerPluginBase:
             accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
                 BUILTIN_CONTENT_TYPES, "Exercised by tests."
             )
-            shortcodes: ClassVar[dict[str, Shortcode]] = {"atag": _ATagSC()}
+            shortcodes = MappingProxyType({"atag": _ATagSC()})
 
         class BFilter(ContentTransformerPluginBase):
             accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
                 BUILTIN_CONTENT_TYPES, "Exercised by tests."
             )
-            shortcodes: ClassVar[dict[str, Shortcode]] = {"btag": _BTagSC()}
+            shortcodes = MappingProxyType({"btag": _BTagSC()})
 
         a_filter, b_filter = AFilter({}), BFilter({})
         registry = ContentTransformerRegistry(BUILTIN_CONTENT_TYPES)
@@ -404,7 +406,36 @@ class ShoutTagPlugin(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"shout": _ShoutShortcode()}
+    shortcodes = MappingProxyType({"shout": _ShoutShortcode()})
+
+
+class _GreetShortcode(Shortcode):
+    name = "greet"
+    description = "Greets with the plugin's configured greeting."
+
+    def __init__(self, greeting: str) -> None:
+        self._greeting = greeting
+
+    def render(
+        self,
+        attrs: ShortcodeAttrs,  # noqa: ARG002
+        content: str,
+        children: Sequence[Markup],  # noqa: ARG002
+    ) -> str:
+        """Return the greeting followed by the content."""
+        return f"{self._greeting}, {content}"
+
+
+class GreetPlugin(ContentTransformerPluginBase):
+    """Builds its shortcode in ``__init__`` from its own config."""
+
+    accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
+        BUILTIN_CONTENT_TYPES, "Exercised by tests."
+    )
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        super().__init__(config)
+        self.shortcodes = {"greet": _GreetShortcode(config["greeting"])}
 
 
 class _DummyJinjaExtension(jinja2.ext.Extension):
@@ -451,6 +482,14 @@ class TestContentTransformerWiring:
         )
         result = app.transform_content("[shout]hello[/shout]", "post")
         assert result == "HELLO"
+
+    def test_shortcode_built_from_the_plugin_config_is_applied(
+        self, base_config_data: dict[str, Any]
+    ) -> None:
+        app = _app_with_plugin(
+            base_config_data, "greet", GreetPlugin, plugin_config={"greeting": "Ahoy"}
+        )
+        assert app.transform_content("[greet]world[/greet]", "post") == "Ahoy, world"
 
     def test_filter_only_applied_to_declared_content_type(
         self, base_config_data: dict[str, Any]
