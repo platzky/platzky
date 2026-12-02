@@ -6,6 +6,7 @@ takes the plugins on dispatch, so the routing rules are exercised directly.
 
 import logging
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import ClassVar
 
 import pytest
@@ -45,14 +46,14 @@ class ShoutPlugin(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"shout": _ShoutShortcode()}
+    shortcodes = MappingProxyType({"shout": _ShoutShortcode()})
 
 
 class PostOnlyPlugin(ContentTransformerPluginBase):
     """Accepts posts only, and registers the same tag name as ShoutPlugin."""
 
     accepted_content_types: Mapping[ContentType, str] = {"post": "Exercised by tests."}
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"shout": _ShoutShortcode()}
+    shortcodes = MappingProxyType({"shout": _ShoutShortcode()})
 
 
 class _WrapShortcode(Shortcode):
@@ -78,7 +79,7 @@ class AttrPlugin(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"wrap": _WrapShortcode()}
+    shortcodes = MappingProxyType({"wrap": _WrapShortcode()})
 
 
 class _StyledShortcode(Shortcode):
@@ -102,7 +103,7 @@ class StyledPlugin(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"styled": _StyledShortcode()}
+    shortcodes = MappingProxyType({"styled": _StyledShortcode()})
 
 
 class _BoldFormat:
@@ -133,7 +134,7 @@ class AnyPlugin(ContentTransformerPluginBase):
     """Declares no constraint on where it runs."""
 
     accepted_content_types: Mapping[ContentType, str] = {ALL_CONTENT_TYPES: "No constraint."}
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"shout": _ShoutShortcode()}
+    shortcodes = MappingProxyType({"shout": _ShoutShortcode()})
 
 
 @pytest.fixture
@@ -655,7 +656,7 @@ class TestDispatch:
                 """Registers [promo] with an owner-specific rendering."""
 
                 accepted_content_types: Mapping[ContentType, str] = {"post": "Tests."}
-                shortcodes: ClassVar[dict[str, Shortcode]] = {"promo": _SC()}
+                shortcodes = MappingProxyType({"promo": _SC()})
 
             return _P({})
 
@@ -730,7 +731,7 @@ class CodePlugin(ContentTransformerPluginBase):
     accepted_content_types: Mapping[ContentType, str] = dict.fromkeys(
         BUILTIN_CONTENT_TYPES, "Exercised by tests."
     )
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"code": _CodeShortcode()}
+    shortcodes = MappingProxyType({"code": _CodeShortcode()})
 
 
 class _LetterAPlugin(ContentTransformerPluginBase):
