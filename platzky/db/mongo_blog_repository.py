@@ -65,6 +65,18 @@ class _MongoPostRepository(PostRepository):
         return [Post.model_validate(post) for post in self._posts.find({"language": lang})]
 
     @override
+    def has_any(self, lang: LanguageCode) -> bool:
+        """Tell whether a language has any post, without reading the posts.
+
+        Args:
+            lang: Language code (e.g., 'en', 'pl').
+
+        Returns:
+            True if at least one post is in that language.
+        """
+        return self._posts.find_one({"language": lang}, {"_id": 1}) is not None
+
+    @override
     def get_by_tag(self, tag: str, lang: LanguageCode) -> list[Post]:
         """Retrieve posts filtered by tag and language.
 

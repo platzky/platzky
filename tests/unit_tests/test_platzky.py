@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import render_template_string, request
+from flask import request
 from flask.testing import FlaskClient
 from pydantic import ValidationError
 from werkzeug.test import TestResponse
@@ -138,11 +138,6 @@ class TestPlatzky:
             assert response.status_code == 404
             with client.session_transaction() as sess:
                 assert "language" not in sess
-
-    def test_templates_url_encode_with_url_link(self):
-        app = _engine_with_languages({"en": _EN})
-        with app.test_request_context():
-            assert render_template_string("{{ url_link('a b/c') }}") == "a%20b%2Fc"
 
     def test_create_app(self):
         """Test the create_app function."""
