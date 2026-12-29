@@ -154,17 +154,6 @@ The event is ``platzky:track``, a ``CustomEvent`` dispatched on ``document``.
 Its ``detail`` is ``{name, props}``: ``name`` is a string and ``props`` is always
 an object, never ``undefined``.
 
-Code emits it by dispatching the event itself. There is no global to call, so a
-bundle has no load-order dependency on Platzky:
-
-.. code-block:: javascript
-
-    document.dispatchEvent(
-      new CustomEvent("platzky:track", {
-        detail: { name: "filter_used", props: { filterName: "color" } },
-      }),
-    );
-
 Markup emits it with attributes. Platzky ships ``track.js`` on every page: a
 click on an element with ``data-track``, or on anything inside it, dispatches
 the event with that attribute as ``name``. Every other ``data-track-*``
@@ -181,6 +170,19 @@ With nested elements the nearest ``[data-track]`` ancestor wins, and an empty
 ``data-track`` sends nothing. The listener is registered in the capture phase,
 so a ``stopPropagation`` in a target or bubbling handler cannot hide a click.
 Only clicks are tracked.
+
+Most clicks need no code: use the attributes above. For anything that is not a
+click on an element, such as a changed filter, dispatch the event from your own
+JavaScript. ``dispatchEvent`` is built into the browser, so your script does not
+have to wait for Platzky to load.
+
+.. code-block:: javascript
+
+    document.dispatchEvent(
+      new CustomEvent("platzky:track", {
+        detail: { name: "filter_used", props: { filterName: "color" } },
+      }),
+    );
 
 Rules to keep in mind:
 
