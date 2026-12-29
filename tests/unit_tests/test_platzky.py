@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import render_template_string, request
+from flask.testing import FlaskClient
 from pydantic import ValidationError
 from werkzeug.test import TestResponse
 
@@ -408,3 +409,26 @@ class TestHttpsEnforcement:
         app = self._create_app(development=development)
 
         assert app.config["SESSION_COOKIE_SECURE"] is not development
+
+
+class TestTrackScript:
+    @staticmethod
+    def _client() -> FlaskClient:
+        config = Config.model_validate(
+            {
+                "APP_NAME": "testing App Name",
+                "SECRET_KEY": "secret",
+                "USE_WWW": False,
+                "DB": {"TYPE": "json", "DATA": {"site_config": {}}},
+            }
+        )
+        return create_app_from_config(config).test_client()
+
+    def test_page_includes_the_track_script_and_it_is_served(self):
+        client = self._client()
+
+        page = client.get("/")
+        script = client.get("/static/track.js")
+
+        assert '<script src="/static/track.js" defer></script>' in page.get_data(as_text=True)
+        assert script.status_code == 200
