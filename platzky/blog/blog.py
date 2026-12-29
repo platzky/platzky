@@ -29,22 +29,6 @@ def _absolute_post_url(post: Post) -> str:
     return url_for("blog.get_post", post_slug=post.slug, _external=True)
 
 
-def _post_with_absolute_cover(post: Post, post_url: str) -> Post:
-    """Give a post its cover image's full URL, which feed readers and link previews need.
-
-    Args:
-        post: Post whose cover image URL may be relative to the post's address
-        post_url: Absolute address of the post
-
-    Returns:
-        A copy of the post with an absolute cover image URL, or the post if it has no cover image
-    """
-    if not post.coverImage.url:
-        return post
-    cover_image = post.coverImage.model_copy(update={"url": urljoin(post_url, post.coverImage.url)})
-    return post.model_copy(update={"coverImage": cover_image})
-
-
 def _abort_unless_in_language(content: Post | Page, language: LanguageCode) -> None:
     """Abort with 404 if content is in another language.
 
@@ -144,9 +128,8 @@ def create_blog_blueprint(
             render_template(
                 "feed.xml",
                 items=[
-                    feed_item(_post_with_absolute_cover(post, url), url)
+                    feed_item(post, _absolute_post_url(post))
                     for post in blog_repository.posts.get_all(lang)
-                    for url in [_absolute_post_url(post)]
                 ],
                 blog_meta=blog_repository.get_meta(lang),
             )
@@ -196,7 +179,9 @@ def create_blog_blueprint(
         _abort_unless_in_language(post, locale_func())
         return render_template(
             "post.html",
-            post=_post_with_absolute_cover(post, _absolute_post_url(post)),
+            post=post,
+            # Link previews are built by other sites, which need the full URL.
+            social_image_url=urljoin(_absolute_post_url(post), post.coverImage.url),
             # Vouched for: a post body is written by someone with CMS write access.
             content=content_transformer(ContentSource(post.contentInMarkdown, MARKDOWN), POST),
             post_slug=post_slug,

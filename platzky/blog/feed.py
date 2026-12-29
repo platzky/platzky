@@ -3,7 +3,7 @@
 import mimetypes
 from dataclasses import dataclass
 from email.utils import format_datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from platzky.models import Post
 
@@ -47,7 +47,7 @@ def feed_item(post: Post, url: str) -> FeedItem:
     """Describe a post for the feed.
 
     Args:
-        post: Post to describe, with an absolute cover image URL if it has a cover image
+        post: Post to describe
         url: Absolute address of the post
 
     Returns:
@@ -58,6 +58,6 @@ def feed_item(post: Post, url: str) -> FeedItem:
         url=url,
         description=post.excerpt,
         published=format_datetime(post.date) if post.date else "",
-        cover_url=post.coverImage.url,
+        cover_url=urljoin(url, post.coverImage.url) if post.coverImage.url else "",
         cover_type=_image_mime_type(post.coverImage.url),
     )
