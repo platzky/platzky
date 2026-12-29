@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [2.0.0-alpha.24](https://github.com/platzky/platzky/compare/v2.0.0-alpha.23...v2.0.0-alpha.24) (2026-12-29)
+
+
+### Features
+
+* inherit data-track props from surrounding elements ([#360](https://github.com/platzky/platzky/issues/360)) ([75b6978](https://github.com/platzky/platzky/commit/75b6978c9515f885f4505e95b953dd57cc0e11bc))
+
 ## [2.0.0-alpha.23](https://github.com/platzky/platzky/compare/v2.0.0-alpha.22...v2.0.0-alpha.23) (2026-12-29)
 
 
