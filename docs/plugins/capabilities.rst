@@ -169,8 +169,9 @@ Markup emits it with attributes. Platzky ships ``track.js`` on every page: a
 click on an element with ``data-track``, or on anything inside it, dispatches
 the event with that attribute as ``name``. Every other ``data-track-*``
 attribute becomes a prop, with the name in camelCase (``data-track-source`` is
-``source``, ``data-track-place-type`` is ``placeType``). Prop values from
-attributes are always strings.
+``source``, ``data-track-place-type`` is ``placeType``). The part after
+``data-track-`` must start with a letter, otherwise the attribute is ignored.
+Prop values from attributes are always strings.
 
 .. code-block:: html
 
