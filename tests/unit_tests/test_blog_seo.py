@@ -284,6 +284,7 @@ def test_feed_makes_a_relative_cover_image_url_absolute_and_keeps_an_absolute_on
     client = _client(
         [
             _post("rel", "pl", {"coverImage": {"url": "/img/hello.png"}}),
+            _post("path", "pl", {"coverImage": {"url": "img/hello.png"}}),
             _post("abs", "pl", {"coverImage": {"url": "https://cdn.example.com/a.png"}}),
             _post("proto", "pl", {"coverImage": {"url": "//cdn.example.com/b.png"}}),
         ]
@@ -291,6 +292,7 @@ def test_feed_makes_a_relative_cover_image_url_absolute_and_keeps_an_absolute_on
 
     assert _enclosure_attributes(client, "url") == {
         "title rel": "http://localhost/img/hello.png",
+        "title path": "http://localhost/pl/blog/img/hello.png",
         "title abs": "https://cdn.example.com/a.png",
         "title proto": "http://cdn.example.com/b.png",
     }
@@ -322,6 +324,7 @@ def test_post_declares_absolute_cover_image_urls_in_og_and_twitter_tags():
     client = _client(
         [
             _post("rel", "pl", {"coverImage": {"url": "/img/hello.png"}}),
+            _post("path", "pl", {"coverImage": {"url": "img/hello.png"}}),
             _post("abs", "pl", {"coverImage": {"url": "https://cdn.example.com/a.png"}}),
         ]
     )
@@ -330,6 +333,11 @@ def test_post_declares_absolute_cover_image_urls_in_og_and_twitter_tags():
         _head_url(client, "/pl/blog/rel", 'meta[property="og:image"]', "content")
         == _head_url(client, "/pl/blog/rel", 'meta[name="twitter:image"]', "content")
         == "http://localhost/img/hello.png"
+    )
+    assert (
+        _head_url(client, "/pl/blog/path", 'meta[property="og:image"]', "content")
+        == _head_url(client, "/pl/blog/path", 'meta[name="twitter:image"]', "content")
+        == "http://localhost/pl/blog/img/hello.png"
     )
     assert (
         _head_url(client, "/pl/blog/abs", 'meta[property="og:image"]', "content")

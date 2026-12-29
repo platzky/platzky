@@ -6,18 +6,19 @@
     <link>{{ url_for("blog.all_posts", _external=True) }}</link>
     <description>{{ blog_meta.description or app_description }}</description>
     {% for post in posts %}
+    {% set post_url = url_for("blog.get_post", post_slug=post.slug, _external=True) %}
     <item>
       <title>{{ post.title }}</title>
-      <link>{{ url_for("blog.get_post", post_slug=post.slug, _external=True) }}</link>
+      <link>{{ post_url }}</link>
       <description>{{ post.excerpt }}</description>
       {% if post.coverImage.url %}
-      <enclosure url="{{ absolute_url(post.coverImage.url) }}" length="0" type="{{ image_mime_type(post.coverImage.url) }}" />
+      <enclosure url="{{ urljoin(post_url, post.coverImage.url) }}" length="0" type="{{ image_mime_type(post.coverImage.url) }}" />
       {% endif %}
-      <guid isPermaLink="false">{{ url_for("blog.get_post", post_slug=post.slug, _external=True) }}</guid>
+      <guid isPermaLink="false">{{ post_url }}</guid>
       {% if post.date %}
       <pubDate>{{ rfc822(post.date) }}</pubDate>
       {% endif %}
-      <source url="{{ url_for('blog.get_post', post_slug=post.slug, _external=True) }}">{{_(app_name)}} feed</source>
+      <source url="{{ post_url }}">{{_(app_name)}} feed</source>
     </item>
     {% endfor %}
 
