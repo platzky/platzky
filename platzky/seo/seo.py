@@ -106,7 +106,7 @@ def create_seo_blueprint(
         Returns:
             Text response containing robots.txt directives
         """
-        robots_response = render_template("robots.txt", domain=request.host, mimetype="text/plain")
+        robots_response = render_template("robots.txt", domain=request.host)
         response = make_response(robots_response)
         response.headers["Content-Type"] = "text/plain"
         return response

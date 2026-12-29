@@ -2,7 +2,6 @@
 
 import logging
 import typing as t
-import urllib.parse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import jinja2.ext
@@ -116,18 +115,6 @@ class _BuiltinShortcodeTransformer(ContentTransformerPluginBase):
         FOOTER: f"Renders the built-in shortcodes ({_builtin_tag_list}) written in a footer.",
     }
     shortcodes = _builtin_shortcodes
-
-
-def _url_encode(x: str) -> str:
-    """URL-encode a string for safe use in URLs.
-
-    Args:
-        x: String to encode
-
-    Returns:
-        URL-encoded string with all characters except safe ones escaped
-    """
-    return urllib.parse.quote(x, safe="")
 
 
 def _rendered_footer(app: Engine, content: str) -> Markup:
@@ -388,7 +375,6 @@ def create_engine(
             "language_alternates": alternates,
             "canonical_url": canonical_url,
             "language_suggestions": _language_suggestions(config, locale, alternates, home_url),
-            "url_link": _url_encode,
             "url_for_language": app.url_for_language,
             "menu_items": localized.menu_items,
             "logo_url": site_settings.logo_url,
