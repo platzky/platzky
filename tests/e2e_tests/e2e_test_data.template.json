@@ -210,7 +210,7 @@
         "author": "autor",
         "slug": "track",
         "language": "en",
-        "contentInMarkdown": "[html]<a id=\"tracked\" href=\"#\" data-track=\"signup_click\" data-track-source=\"footer\" data-track-button-color=\"green\" data-tracking-id=\"x\"><span id=\"tracked-child\">Sign up</span></a> <a id=\"untracked\" href=\"#\">Plain</a> <a id=\"stopped\" href=\"#\" data-track=\"stopped\">Stopped</a>[/html]",
+        "contentInMarkdown": "[html]<a id=\"tracked\" href=\"#\" data-track=\"signup_click\" data-track-source=\"footer\" data-track-button-color=\"green\" data-tracking-id=\"x\"><span id=\"tracked-child\">Sign up</span></a> <a id=\"untracked\" href=\"#\">Plain</a> <a id=\"stopped\" href=\"#\" data-track=\"stopped\">Stopped</a> <div data-track-source=\"section\" data-track-item-id=\"7\"><a id=\"inheriting\" href=\"#\" data-track=\"share\" data-track-source=\"button\">Share</a> <span id=\"section-text\">Text</span></div>[/html]",
         "excerpt": "page excerpt"
       },
       {
