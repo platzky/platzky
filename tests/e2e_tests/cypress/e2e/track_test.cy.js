@@ -18,6 +18,14 @@ describe('Track events', () => {
     ]);
   });
 
+  it('adds props from surrounding elements, the nearest value winning', () => {
+    cy.get('#section-text').click();
+    cy.get('#inheriting').click();
+    cy.get('@events').should('deep.equal', [
+      { name: 'share', props: { source: 'button', itemId: '7' } },
+    ]);
+  });
+
   it('still delivers when app code stops propagation of the click', () => {
     cy.get('#stopped').then(($el) => {
       $el[0].addEventListener('click', (e) => e.stopPropagation());

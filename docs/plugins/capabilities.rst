@@ -166,6 +166,20 @@ Prop values from attributes are always strings.
 
     <a href="/signup" data-track="signup_click" data-track-source="footer">Sign up</a>
 
+Props are also taken from every element around the tracked one, so what a whole
+section shares is written once. If the same prop is set more than once, the value
+nearest the tracked element wins. This link sends ``signup_click`` with ``source``
+set to ``footer`` and ``plan`` set to ``free``:
+
+.. code-block:: html
+
+    <footer data-track-source="footer">
+      <a href="/signup" data-track="signup_click" data-track-plan="free">Sign up</a>
+    </footer>
+
+An element with only ``data-track-*`` props and no ``data-track`` sends nothing
+by itself.
+
 With nested elements the nearest ``[data-track]`` ancestor wins, and an empty
 ``data-track`` sends nothing. The listener is registered in the capture phase,
 so a ``stopPropagation`` in a target or bubbling handler cannot hide a click.

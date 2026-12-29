@@ -4,12 +4,15 @@ document.addEventListener("click", function (e) {
   const el = e.target.closest?.("[data-track]");
   if (!el?.dataset.track) return;
   const props = {};
-  Object.keys(el.dataset).forEach(function (k) {
-    // "trackSource" came from data-track-source; "trackingId" (data-tracking-id) is not a prop.
-    if (/^track[A-Z]/.test(k)) {
-      props[k.charAt(5).toLowerCase() + k.slice(6)] = el.dataset[k];
-    }
-  });
+  // Ancestors add their props too; walking outwards, so the value nearest the click stays.
+  for (let node = el; node; node = node.parentElement) {
+    Object.keys(node.dataset).forEach(function (k) {
+      // "trackSource" came from data-track-source; "trackingId" (data-tracking-id) is not a prop.
+      if (/^track[A-Z]/.test(k)) {
+        props[k.charAt(5).toLowerCase() + k.slice(6)] ??= node.dataset[k];
+      }
+    });
+  }
   document.dispatchEvent(
     new CustomEvent("platzky:track", { detail: { name: el.dataset.track, props: props } })
   );
