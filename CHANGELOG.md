@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## [2.0.0-alpha.23](https://github.com/platzky/platzky/compare/v2.0.0-alpha.22...v2.0.0-alpha.23) (2026-12-29)
+
+
+### Features
+
+* add provider-neutral analytics event contract ([#358](https://github.com/platzky/platzky/issues/358)) ([6e4d2a4](https://github.com/platzky/platzky/commit/6e4d2a45ae21f84633faa918b4edc972a9483472))
+
+
+### Bug Fixes
+
+* RSS feed's description, post dates and cover image enclosures ([#350](https://github.com/platzky/platzky/issues/350)) ([5848b70](https://github.com/platzky/platzky/commit/5848b70f0053cb8fb4bfb7891725b07a6a856021))
+
 ## [2.0.0-alpha.22](https://github.com/platzky/platzky/compare/v2.0.0-alpha.21...v2.0.0-alpha.22) (2026-12-02)
 
 
