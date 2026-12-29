@@ -6,9 +6,9 @@ import re
 from collections.abc import Callable
 from email.utils import format_datetime
 from os.path import dirname
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
-from flask import Blueprint, abort, make_response, render_template, request
+from flask import Blueprint, abort, make_response, render_template, request, url_for
 from werkzeug.wrappers import Response
 
 from platzky.content_types import PAGE, POST, ContentSource
@@ -38,6 +38,22 @@ def image_mime_type(url: str) -> str:
         The media type for the extension, or image/jpeg when it is unknown
     """
     return mimetypes.guess_type(urlparse(url).path)[0] or _DEFAULT_IMAGE_TYPE
+
+
+def _with_absolute_cover_url(post: Post) -> Post:
+    """Give a post its cover image's full URL, which feed readers and link previews need.
+
+    Args:
+        post: Post whose cover image URL may be relative to the post's address
+
+    Returns:
+        A copy of the post with an absolute cover image URL, or the post if it has no cover image
+    """
+    if not post.coverImage.url:
+        return post
+    post_url = url_for("blog.get_post", post_slug=post.slug, _external=True)
+    cover_image = post.coverImage.model_copy(update={"url": urljoin(post_url, post.coverImage.url)})
+    return post.model_copy(update={"coverImage": cover_image})
 
 
 def _abort_unless_in_language(content: Post | Page, language: LanguageCode) -> None:
@@ -138,7 +154,9 @@ def create_blog_blueprint(
         response = make_response(
             render_template(
                 "feed.xml",
-                posts=blog_repository.posts.get_all(lang),
+                posts=[
+                    _with_absolute_cover_url(post) for post in blog_repository.posts.get_all(lang)
+                ],
                 blog_meta=blog_repository.get_meta(lang),
                 rfc822=format_datetime,
                 image_mime_type=image_mime_type,
@@ -189,7 +207,7 @@ def create_blog_blueprint(
         _abort_unless_in_language(post, locale_func())
         return render_template(
             "post.html",
-            post=post,
+            post=_with_absolute_cover_url(post),
             # Vouched for: a post body is written by someone with CMS write access.
             content=content_transformer(ContentSource(post.contentInMarkdown, MARKDOWN), POST),
             post_slug=post_slug,

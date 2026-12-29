@@ -389,7 +389,6 @@ def create_engine(
             "canonical_url": canonical_url,
             "language_suggestions": _language_suggestions(config, locale, alternates, home_url),
             "url_link": _url_encode,
-            "urljoin": urllib.parse.urljoin,
             "url_for_language": app.url_for_language,
             "menu_items": localized.menu_items,
             "logo_url": site_settings.logo_url,
