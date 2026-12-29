@@ -153,6 +153,18 @@ when the root language shouldn't be the first one listed in ``LANGUAGES``.
 
     DEFAULT_LANGUAGE: en
 
+A post or page is in exactly one language, stored in its required ``language`` field, and is
+served only under that language's URLs; under another language's URL it is a 404, and a
+comment to it is rejected. Slugs must be unique across languages, as a slug identifies one
+post or page; the application does not check this.
+
+.. warning::
+
+   Breaking change: ``language`` is required in every stored post and page. A post or page
+   without one used to be taken as English; now it makes the data invalid. Add ``language``
+   to each of them in a JSON file, and in MongoDB and GraphQL content (which filter by it);
+   ``platzky check`` lists the posts and pages of a JSON file that lack it.
+
 ``LANGUAGES``
 ^^^^^^^^^^^^^
 
@@ -211,9 +223,9 @@ non-standard port, as in local or staging setups, needs it in the domain
 (``domain: example.de:5000``).
 
 The language switcher links to each language's home page, and ``/lang/<code>`` redirects
-there. Pages that exist in every language (the homepage, the blog index and other localized
-routes without arguments) list each language's version in ``hreflang`` tags. Posts, pages and
-tags differ per language, so they carry none.
+there. Templates link a language with ``url_for_language('home_page', lang)``. Pages that exist in every language (the homepage,
+the blog index and other localized routes without arguments) list each language's version in
+``hreflang`` tags. Posts, pages and tags differ per language, so they carry none.
 
 Visitors are never redirected by their browser's language. Instead, a visitor whose browser
 prefers another configured language sees a popup, written in that language, linking to its
@@ -269,7 +281,9 @@ URL prefix for SEO-related routes like sitemaps and robots.txt.
 :Default: ``[]``
 
 Paths to leave out of ``sitemap.xml``, even when the application or a plugin lists their
-routes there (see :ref:`plugin-sitemap-routes`). The sitemap lists the homepage, the blog
+routes there (see :ref:`plugin-sitemap-routes`). They are written without a language
+prefix and apply in every language: ``/books/drafts/`` also leaves out
+``/pl/books/drafts/``. The sitemap lists the homepage of each language (and not the page it shows), the blog
 index, every post and every CMS page, plus the routes an application or plugin registers
 with the ``sitemap_provider`` option.
 
@@ -277,6 +291,22 @@ with the ``sitemap_provider`` option.
 
     SITEMAP_EXCLUDED_PREFIXES:
       - /books/drafts/
+
+``NOINDEX``
+^^^^^^^^^^^
+
+:Type: ``bool``
+:Default: ``false``
+
+Keeps the whole site out of search engines: every response, including error pages, static
+files and the sitemap, carries an ``X-Robots-Tag: noindex`` header, which also removes pages
+already indexed. ``robots.txt`` stays as it is, as crawlers must fetch a page to see the
+header. Meant for staging and preview deployments that would otherwise compete with
+production as duplicates.
+
+.. code-block:: yaml
+
+    NOINDEX: true
 
 ``BLOG_PREFIX``
 ^^^^^^^^^^^^^^^
@@ -294,36 +324,166 @@ the homepage route (see `Homepage`_ below).
 Homepage
 ~~~~~~~~
 
-The root path (``/``) renders a configurable homepage instead of a fixed template.
-Platzky resolves the configured path against the application's own routes, so it can
-point at a page, a post, or any other registered route.
+The root path (``/``) of each language renders the path set as that language's
+``home_page_path`` (see `Site content`_). Platzky resolves it against the application's
+own routes, so it can point at a page, a post, or any other registered route.
 
-The homepage path isn't set in ``config.yml`` — it lives in your site content,
-alongside posts and pages, so it can be changed without redeploying:
+* A language without a ``home_page_path`` shows the default language's path, with its own
+  menu, footer and translations: with ``/map`` set for English only, ``/pl/`` shows
+  ``/pl/map``. A post or page is served only in its own language, so where the default
+  language's path is a post or page, the other languages show the 404 page; give each of
+  them a ``home_page_path`` to its own post or page.
+* Without a ``home_page_path`` in the default language either, ``/`` shows the blog index (at
+  ``BLOG_PREFIX``).
+* A path of ``/`` is invalid in the site content, as ``/`` is the home page itself. The other
+  paths are matched against the routes when ``/`` is requested, so a path to a route an
+  application built on Platzky registers later works too. A path that its route serves in
+  another form, such as ``/blog`` for the route ``/blog/``, shows that route's page. A path
+  that resolves back to ``/`` itself, one that redirects to a path that redirects again, one
+  that matches no route, or one that matches only a route for other methods than ``GET``
+  makes ``/`` render the 404 page.
+* A page at the ``home_page_path`` of its language, matched by route and not by the spelling of
+  the path, has that language's home as its canonical URL, on its own domain or under its own
+  prefix, whether it is reached at ``/`` or at its own URL. The sitemap lists each language's
+  home and leaves out the page it shows. The home page's ``hreflang`` links cover every
+  configured language, as every language has a home page.
+* The home page paths are read on each request, so with MongoDB or GraphQL a change in the
+  site content applies without restarting the app. The JSON databases read the site content
+  once, at startup.
 
-* **JSON file / Google Cloud Storage**: set ``home_page_path`` in the
-  ``site_content`` object of your data file.
+.. _site-content:
+
+Site content
+~~~~~~~~~~~~
+
+The site's texts, menu, footer and home page live in the site database, in one
+format that is the same in every database type: the site-wide keys, plus one
+entry per language.
+
+Site-wide keys (``favicon_url``, ``font``, ``primary_color``, ``secondary_color``)
+apply to every language; the colours default to ``white`` and ``navy``. The site name, title, description and logo can be set
+once for the whole site and overridden per language. For a key and a language,
+Platzky uses the first of these that is set:
+
+1. the language's entry in ``localized_content``
+2. the top-level ``<key>`` in the site content
+3. the built-in default
+
+Missing or empty values fall through to the next step. The keys are:
+
+* ``app_name``: site name. Default: ``APP_NAME``.
+* ``app_title``: default ``<title>`` of pages that do not set their own. Default:
+  the site name.
+* ``app_description``: meta description. Default: the site name.
+* ``logo_url``: logo image. Default: no logo.
+
+The site name is used for ``og:site_name``, the logo ``alt`` text, the navbar
+when there is no logo, and the RSS feed title.
+
+These keys exist in a language's entry only, and are not inherited from the
+site-wide keys or from another language:
+
+* ``footer``: ``content`` (Markdown with shortcodes) and ``collapsible``
+  (whether readers may collapse it). Default: no footer.
+* ``menu_items``: the navigation menu, a list of ``name`` and ``url``. Default:
+  no menu.
+* ``home_page_path``: the path rendered at ``/`` (see `Homepage`_). Default: the default
+  language's ``home_page_path``, or the blog index if that is not set either.
+
+The blog is configured with its own data, next to its posts and pages (in the
+``blog`` section of a JSON file): ``meta`` holds the ``title`` and ``description`` of the blog index per
+language. Default: empty, which shows the default title and the site
+description.
+
+Unknown keys and ``null`` values are errors in all of this, and the application
+does not start with invalid site content. To check a JSON data file before deploying it, see
+:ref:`platzky check <cli-check>`.
+
+* **JSON file / Google Cloud Storage**: set the keys in the ``site_config``
+  object of your data file. The blog has its own ``blog`` object, with
+  ``posts``, ``pages`` and ``meta``.
 
   .. code-block:: json
 
       {
-        "site_content": {
-          "home_page_path": "/blog/page/about"
+        "site_config": {
+          "app_name": "Literature",
+          "app_title": "Reading notes | Literature",
+          "app_description": "Notes on Tolkien's books",
+          "logo_url": "https://example.com/logo.png",
+          "favicon_url": "https://example.com/favicon.ico",
+          "font": {"name": "Lora", "url": "https://fonts.googleapis.com/css2?family=Lora"},
+          "primary_color": "white",
+          "secondary_color": "navy",
+          "localized_content": {
+            "en": {
+              "footer": {"content": "Notes by a reader", "collapsible": true},
+              "menu_items": [{"name": "Notes", "url": "/blog/"}],
+              "home_page_path": "/blog/page/about"
+            },
+            "pl": {
+              "app_name": "Literatura",
+              "app_title": "Notatki z lektury | Literatura",
+              "app_description": "Notatki o książkach Tolkiena",
+              "logo_url": "https://example.com/logo-pl.png",
+              "footer": {"content": "Notatki czytelnika", "collapsible": true},
+              "menu_items": [{"name": "Notatki", "url": "/blog/"}],
+              "home_page_path": "/blog/page/o-nas"
+            }
+          }
+        },
+        "blog": {
+          "posts": [],
+          "pages": [],
+          "meta": {
+            "en": {"title": "Reading notes", "description": "Notes on Tolkien's books"},
+            "pl": {"title": "Notatki z lektury", "description": "Notatki o książkach Tolkiena"}
+          }
         }
       }
 
-* **MongoDB**: set ``home_page_path`` on the site config document.
+* **MongoDB**: store the site-wide keys as the document ``{"_id": "config"}``
+  in the ``site_config`` collection, and each language's entry as one document
+  in the ``localized_content`` collection, with the language code as ``_id``.
 
-* **GraphQL (Hygraph)**: set ``homePagePath`` on the ``ApplicationSetup`` model.
+  .. code-block:: javascript
 
-Behavior:
+      // site_config
+      {
+        "_id": "config",
+        "app_name": "Literature",
+        "app_title": "Reading notes | Literature",
+        "font": {"name": "Lora", "url": "https://fonts.googleapis.com/css2?family=Lora"}
+      }
+      // localized_content
+      {
+        "_id": "pl",
+        "app_name": "Literatura",
+        "menu_items": [{"name": "Notatki", "url": "/blog/"}],
+        "footer": {"content": "Notatki czytelnika", "collapsible": true},
+        "home_page_path": "/blog/page/o-nas"
+      }
 
-* If no homepage path is configured, ``/`` falls back to the blog index at
-  ``BLOG_PREFIX``.
-* If the configured path doesn't resolve to a registered route, ``/`` renders the
-  404 page.
-* If the configured path resolves back to ``/`` itself, Platzky falls back to the
-  blog index instead of recursing.
+  The blog index meta is the ``blog_meta`` collection, one document per
+  language with the language code as ``_id``:
+
+  .. code-block:: javascript
+
+      // blog_meta
+      {"_id": "pl", "title": "Notatki z lektury", "description": "Notatki o książkach Tolkiena"}
+
+* **GraphQL (Hygraph)**: two models. ``Site`` holds one entry (queried as
+  ``sites``) with the site-wide content: ``appName``, ``appTitle``,
+  ``appDescription``, ``logoUrl`` and ``faviconUrl`` (strings), ``primaryColor``,
+  ``secondaryColor`` and ``font`` (a component with ``name`` and ``url``).
+  ``LocalizedContent`` holds one entry per language, with ``language`` (the
+  ``Lang`` enum) required and unique, so the server picks the entry
+  (``localizedContent(where: {language: $lang})``). Its fields are ``appName``,
+  ``appTitle``, ``appDescription``, ``logoUrl``, ``homePagePath``, ``footer`` (``content``, ``collapsible``) and
+  ``menuItems`` (``name``, ``url``). The blog index meta is a third model,
+  ``BlogMeta``, with ``language`` (the ``Lang`` enum) required and unique, and
+  ``title`` and ``description``
+  (``blogMeta(where: {language: $lang})``); unset fields (null) are empty.
 
 Feature Flags
 ~~~~~~~~~~~~~

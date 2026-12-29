@@ -4,38 +4,48 @@ import logging
 import re
 from collections.abc import Callable
 from os.path import dirname
-from typing import TypeVar
 
 from flask import Blueprint, abort, make_response, render_template, request
-from werkzeug.exceptions import HTTPException
 from werkzeug.wrappers import Response
 
 from platzky.content_types import PAGE, POST, ContentSource
 from platzky.content_types import ContentType as FilterContentType
-from platzky.db.db import DB
-from platzky.db.exceptions import NotFoundError, ReadOnlyStorageError
-from platzky.models import Page, Post
+from platzky.db.blog_repository import BlogRepository
+from platzky.db.exceptions import ReadOnlyStorageError
+from platzky.models import LanguageCode, Page, Post
 from platzky.shortcodes import ShortcodeError
 from platzky.sitemap import SitemapEntry, UrlFor, single_url
 from platzky.text_format import MARKDOWN
 
 from . import comment_form
 
-_ContentT = TypeVar("_ContentT", Post, Page)
-
 logger = logging.getLogger(__name__)
 
 
+def _abort_unless_in_language(content: Post | Page, language: LanguageCode) -> None:
+    """Abort with 404 if content is in another language.
+
+    Args:
+        content: The post or page requested
+        language: The language of the request
+
+    Raises:
+        HTTPException: 404 if the content is in another language
+    """
+    if content.language != language:
+        abort(404)
+
+
 def create_blog_blueprint(
-    db: DB,
+    blog_repository: BlogRepository,
     blog_prefix: str,
-    locale_func: Callable[[], str],
+    locale_func: Callable[[], LanguageCode],
     content_transformer: Callable[[ContentSource | str, FilterContentType], str],
 ) -> Blueprint:
     """Create and configure the blog blueprint with all routes and handlers.
 
     Args:
-        db: Database instance for accessing blog content
+        blog_repository: Repository of the posts, pages and index meta to serve
         blog_prefix: URL prefix for blog routes
         locale_func: Function that returns the current locale/language code
         content_transformer: Function applied to post/page content before rendering
@@ -50,18 +60,6 @@ def create_blog_blueprint(
         template_folder=f"{dirname(__file__)}/../templates",
     )
 
-    @blog.errorhandler(404)
-    def page_not_found(_e: HTTPException) -> tuple[str, int]:
-        """Handle 404 Not Found errors in blog routes.
-
-        Args:
-            _e: HTTPException object containing error details (unused)
-
-        Returns:
-            Tuple of rendered 404 template and HTTP 404 status code
-        """
-        return render_template("404.html", title="404"), 404
-
     @blog.errorhandler(ShortcodeError)
     def content_error(e: ShortcodeError) -> tuple[str, int]:
         """Show that a post or page cannot be rendered, and log why for whoever can fix it.
@@ -75,16 +73,18 @@ def create_blog_blueprint(
         logger.error("Content at %s cannot be rendered: %s", request.path, e)
         return render_template("content_error.html"), 500
 
-    def post_entries(lang: str, url: UrlFor) -> list[SitemapEntry]:
+    def post_entries(lang: LanguageCode, url: UrlFor) -> list[SitemapEntry]:
         """List every post in a language for the sitemap, dated when it has a date."""
         return [
-            SitemapEntry(url(post_slug=post.slug), post.date) for post in db.get_all_posts(lang)
+            SitemapEntry(url(post_slug=post.slug), post.date)
+            for post in blog_repository.posts.get_all(lang)
         ]
 
-    def page_entries(lang: str, url: UrlFor) -> list[SitemapEntry]:
+    def page_entries(lang: LanguageCode, url: UrlFor) -> list[SitemapEntry]:
         """List every page in a language for the sitemap, dated when it has a date."""
         return [
-            SitemapEntry(url(page_slug=page.slug), page.date) for page in db.get_all_pages(lang)
+            SitemapEntry(url(page_slug=page.slug), page.date)
+            for page in blog_repository.pages.get_all(lang)
         ]
 
     @blog.route("/", methods=["GET"], multilang=True, sitemap_provider=single_url)
@@ -95,11 +95,15 @@ def create_blog_blueprint(
             Rendered HTML template with all blog posts
         """
         lang = locale_func()
-        posts = db.get_all_posts(lang)
+        posts = blog_repository.posts.get_all(lang)
         if not posts:
             abort(404)
         posts_sorted = sorted(posts, reverse=True)
-        return render_template("blog.html", posts=posts_sorted, blog_meta=db.get_blog_meta(lang))
+        return render_template(
+            "blog.html",
+            posts=posts_sorted,
+            blog_meta=blog_repository.get_meta(lang),
+        )
 
     @blog.route("/feed", methods=["GET"], multilang=True)
     def get_feed() -> Response:
@@ -109,7 +113,9 @@ def create_blog_blueprint(
             XML response containing the RSS/Atom feed
         """
         lang = locale_func()
-        response = make_response(render_template("feed.xml", posts=db.get_all_posts(lang)))
+        response = make_response(
+            render_template("feed.xml", posts=blog_repository.posts.get_all(lang))
+        )
         response.headers["Content-Type"] = "application/xml"
         return response
 
@@ -124,11 +130,13 @@ def create_blog_blueprint(
             Rendered HTML template of the blog post with new comment
 
         Raises:
-            HTTPException: 403 if the database backend does not accept writes
+            HTTPException: 404 if the post is not in the request's language;
+                403 if the database backend does not accept writes
         """
+        _abort_unless_in_language(blog_repository.posts.get(post_slug), locale_func())
         comment = request.form.to_dict()
         try:
-            db.add_comment(
+            blog_repository.posts.add_comment(
                 post_slug=post_slug,
                 author_name=comment["author_name"],
                 comment=comment["comment"],
@@ -138,28 +146,6 @@ def create_blog_blueprint(
             logger.warning("Comment rejected for post '%s': %s", safe_slug, e)
             abort(403)
         return get_post(post_slug=post_slug)
-
-    def _get_content_or_404(
-        getter_func: Callable[[str], _ContentT],
-        slug: str,
-    ) -> _ContentT:
-        """Helper to fetch content from database or abort with 404.
-
-        Args:
-            getter_func: Database getter function (e.g., db.get_post, db.get_page)
-            slug: Content slug to fetch
-
-        Returns:
-            The fetched content object
-
-        Raises:
-            HTTPException: 404 if content not found
-        """
-        try:
-            return getter_func(slug)
-        except NotFoundError as e:
-            logger.debug("Content not found for slug '%s': %s", slug, e)
-            abort(404)
 
     @blog.route("/<post_slug>", methods=["GET"], multilang=True, sitemap_provider=post_entries)
     def get_post(post_slug: str) -> str:
@@ -171,7 +157,8 @@ def create_blog_blueprint(
         Returns:
             Rendered HTML template of the blog post
         """
-        post = _get_content_or_404(db.get_post, post_slug)
+        post = blog_repository.posts.get(post_slug)
+        _abort_unless_in_language(post, locale_func())
         return render_template(
             "post.html",
             post=post,
@@ -194,7 +181,8 @@ def create_blog_blueprint(
         Returns:
             Rendered HTML template of the page
         """
-        page = _get_content_or_404(db.get_page, page_slug)
+        page = blog_repository.pages.get(page_slug)
+        _abort_unless_in_language(page, locale_func())
         cover_image_url = (page.coverImage.url or None) if page.coverImage else None
         return render_template(
             "page.html",
@@ -216,9 +204,12 @@ def create_blog_blueprint(
             Rendered HTML template with filtered blog posts
         """
         lang = locale_func()
-        posts = db.get_posts_by_tag(tag, lang)
+        posts = blog_repository.posts.get_by_tag(tag, lang)
         return render_template(
-            "blog.html", posts=posts, subtitle=f" - tag: {tag}", blog_meta=db.get_blog_meta(lang)
+            "blog.html",
+            posts=posts,
+            subtitle=f" - tag: {tag}",
+            blog_meta=blog_repository.get_meta(lang),
         )
 
     return blog

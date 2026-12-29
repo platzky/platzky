@@ -7,7 +7,7 @@ Two features:
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import ClassVar
+from types import MappingProxyType
 
 from markupsafe import Markup
 
@@ -61,7 +61,7 @@ class RedLetterPlugin(ContentTransformerPluginBase):
         POST: "Colours letters and renders [red] in post bodies.",
         PAGE: "Colours letters and renders [red] in page bodies.",
     }
-    shortcodes: ClassVar[dict[str, Shortcode]] = {"red": _RedShortcode()}
+    shortcodes = MappingProxyType({"red": _RedShortcode()})
 
     def transform_text(self, text: str) -> str:
         """Wrap each 'a' in a red span.

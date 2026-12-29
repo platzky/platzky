@@ -1,16 +1,18 @@
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import request
+from flask import render_template_string, request
+from flask.testing import FlaskClient
 from pydantic import ValidationError
+from werkzeug.test import TestResponse
 
 from platzky import create_app_from_config
 from platzky.config import Config
+from platzky.db.site_config_repository import LocalizedContent, SiteConfig
 from platzky.engine import Engine
-from platzky.models import Footer
 from platzky.platzky import (
     create_app,
     create_engine,
@@ -21,8 +23,8 @@ _DE = {"name": "German", "flag": "de", "country": "DE"}
 _UK = {"name": "Ukrainian", "flag": "ua", "country": "UA"}
 
 
-def _engine_with_languages(languages: dict[str, dict[str, str]]) -> Engine:
-    config = Config.model_validate(
+def _config_with_languages(languages: dict[str, dict[str, str]]) -> Config:
+    return Config.model_validate(
         {
             "APP_NAME": "test",
             "SECRET_KEY": "secret",  # NOSONAR - hardcoded secret acceptable in tests
@@ -32,13 +34,17 @@ def _engine_with_languages(languages: dict[str, dict[str, str]]) -> Engine:
             "DB": {"TYPE": "json", "DATA": {}},
         }
     )
-    return create_engine(config, _mock_db())
+
+
+def _engine_with_languages(languages: dict[str, dict[str, str]]) -> Engine:
+    return create_engine(_config_with_languages(languages), _mock_db())
 
 
 def _mock_db() -> MagicMock:
-    """A database mock whose footer is a real, empty one, as every page render reads it."""
+    """A database mock whose site config is real and empty, as every page render reads it."""
     db = MagicMock()
-    db.get_footer.return_value = Footer()
+    db.site_config.get_site_config.return_value = SiteConfig()
+    db.site_config.get_localized_content.return_value = LocalizedContent()
     return db
 
 
@@ -83,6 +89,47 @@ class TestPlatzky:
         response = app.test_client().get("/lang/uk", headers={"Host": "example.de"})
         assert response.headers.get("Location") == "http://example.com/uk/"
 
+    def test_engine_from_create_engine_serves_the_page_at_its_home_page_path(self):
+        """An Engine built with its own database shows its home page path at its home."""
+        config = Config.model_validate(
+            {
+                "APP_NAME": "test",
+                "SECRET_KEY": "secret",  # NOSONAR - hardcoded secret acceptable in tests
+                "USE_WWW": False,
+                "DB": {"TYPE": "json", "DATA": {}},
+            }
+        )
+        db = _mock_db()
+        db.site_config.get_localized_content.return_value = LocalizedContent(
+            home_page_path="/hello"
+        )
+        app = create_engine(config, db)
+        app.add_url_rule("/hello", "hello", lambda: "Hello from the home")
+
+        response = app.test_client().get("/")
+
+        assert response.status_code == 200
+        assert response.text == "Hello from the home"
+
+    def test_home_page_path_changed_in_the_database_is_used_on_the_next_request(self):
+        config = _config_with_languages({"en": _EN})
+        db = _mock_db()
+        db.site_config.get_localized_content.return_value = LocalizedContent(
+            home_page_path="/first"
+        )
+        app = create_engine(config, db)
+        app.add_url_rule("/first", "first", lambda: "First page")
+        app.add_url_rule("/second", "second", lambda: "Second page")
+        client = app.test_client()
+
+        before = client.get("/")
+        db.site_config.get_localized_content.return_value = LocalizedContent(
+            home_page_path="/second"
+        )
+        after = client.get("/")
+
+        assert (before.text, after.text) == ("First page", "Second page")
+
     def test_change_language_invalid_locale(self):
         """Test that invalid language codes return 404 and store nothing in the session."""
         app = _engine_with_languages({"en": _EN, "de": _DE})
@@ -92,29 +139,10 @@ class TestPlatzky:
             with client.session_transaction() as sess:
                 assert "language" not in sess
 
-    def test_url_link(self, mock_db: MagicMock):
-        """Test the url_link function."""
-
-        def url_link_func(x: object) -> str:
-            return str(x)
-
-        def context_proc() -> dict[str, Callable[[object], str]]:
-            return {"url_link": url_link_func}
-
-        mock_config = MagicMock()
-        mock_config.context_processor_functions = [context_proc]
-
-        app = create_engine(mock_config, mock_db)
-        mock_processor = MagicMock()
-
-        def url_link_func2(x: object) -> str:
-            return str(x)
-
-        mock_processor.return_value = {"url_link": url_link_func2}
-
+    def test_templates_url_encode_with_url_link(self):
+        app = _engine_with_languages({"en": _EN})
         with app.test_request_context():
-            url_link = mock_processor.return_value["url_link"]
-            assert url_link("test") == "test"
+            assert render_template_string("{{ url_link('a b/c') }}") == "a%20b%2Fc"
 
     def test_create_app(self):
         """Test the create_app function."""
@@ -287,6 +315,49 @@ class TestLogging:
         assert root_logger.handlers == [app_handler]
 
 
+class TestNoindex:
+    @staticmethod
+    def _get(noindex: bool, path: str) -> TestResponse:
+        config = Config.model_validate(
+            {
+                "APP_NAME": "testing App Name",
+                "SECRET_KEY": "secret",
+                "NOINDEX": noindex,
+                "DB": {"TYPE": "json", "DATA": {"site_config": {}}},
+            }
+        )
+        app = create_app_from_config(config, development=True)
+        return app.test_client().get(path, base_url="http://www.localhost")
+
+    def test_robots_txt_still_allows_crawling_when_on(self):
+        # Crawlers must fetch the pages to see their noindex header.
+        response = self._get(noindex=True, path="/robots.txt")
+
+        assert response.text == (
+            "User-agent: *\nAllow: /\nDisallow: /lang/\nDisallow: /admin/\n\n"
+            "Sitemap: https://www.localhost/sitemap.xml"
+        )
+
+    @pytest.mark.parametrize(
+        ("path", "status"),
+        [("/health/liveness", 200), ("/robots.txt", 200), ("/no-such-page", 404)],
+    )
+    def test_responses_carry_noindex_header_when_on(self, path: str, status: int):
+        response = self._get(noindex=True, path=path)
+
+        assert response.status_code == status
+        assert response.headers["X-Robots-Tag"] == "noindex"
+
+    @pytest.mark.parametrize(
+        ("path", "status"), [("/health/liveness", 200), ("/no-such-page", 404)]
+    )
+    def test_responses_have_no_robots_header_when_off(self, path: str, status: int):
+        response = self._get(noindex=False, path=path)
+
+        assert response.status_code == status
+        assert "X-Robots-Tag" not in response.headers
+
+
 class TestHttpsEnforcement:
     @staticmethod
     def _create_app(development: bool = False) -> Engine:
@@ -338,3 +409,26 @@ class TestHttpsEnforcement:
         app = self._create_app(development=development)
 
         assert app.config["SESSION_COOKIE_SECURE"] is not development
+
+
+class TestTrackScript:
+    @staticmethod
+    def _client() -> FlaskClient:
+        config = Config.model_validate(
+            {
+                "APP_NAME": "testing App Name",
+                "SECRET_KEY": "secret",
+                "USE_WWW": False,
+                "DB": {"TYPE": "json", "DATA": {"site_config": {}}},
+            }
+        )
+        return create_app_from_config(config).test_client()
+
+    def test_page_includes_the_track_script_and_it_is_served(self):
+        client = self._client()
+
+        page = client.get("/")
+        script = client.get("/static/track.js")
+
+        assert '<script src="/static/track.js" defer></script>' in page.get_data(as_text=True)
+        assert script.status_code == 200

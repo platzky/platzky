@@ -4,7 +4,18 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from platzky.models import Color, Image, Page, Post
+from platzky.db.site_config_repository import LocalizedContent, SiteConfig
+from platzky.models import (
+    Color,
+    Font,
+    Footer,
+    Image,
+    Page,
+    PageMeta,
+    Post,
+    ReadOnlyMapping,
+    StrictModel,
+)
 
 
 def make_post(**overrides) -> Post:
@@ -15,6 +26,7 @@ def make_post(**overrides) -> Post:
         "title": "title",
         "contentInMarkdown": "content",
         "excerpt": "excerpt",
+        "language": "en",
     }
     return Post(**{**defaults, **overrides})
 
@@ -98,7 +110,7 @@ class TestPostWithMinimalFields:
     """Test that Post/Page can be created with only required fields.
 
     Regression test for a bug where pages/posts required all fields
-    (comments, tags, language, date) even though they should be optional.
+    (comments, tags, date) even though they should be optional.
     """
 
     def test_post_with_minimal_fields(self):
@@ -116,6 +128,11 @@ class TestPostWithMinimalFields:
         assert post.coverImage.url == ""
         assert post.coverImage.alternateText == ""
 
+    def test_post_without_language_is_rejected(self):
+        data = {k: v for k, v in make_post_data().items() if k != "language"}
+        with pytest.raises(ValidationError, match="language"):
+            Post.model_validate(data)
+
     def test_page_with_minimal_fields(self):
         page = Page(
             author="author",
@@ -123,6 +140,7 @@ class TestPostWithMinimalFields:
             title="About Us",
             contentInMarkdown="# About\n\nWelcome to our site.",
             excerpt="About page",
+            language="en",
         )
 
         assert page.title == "About Us"
@@ -150,3 +168,36 @@ class TestCssField:
     def test_style_breakout_is_rejected_case_and_whitespace_insensitive(self):
         with pytest.raises(ValidationError):
             make_post(css="</STYLE  ><script>alert(1)</script>")
+
+
+@pytest.mark.parametrize("model", [Footer, Font, PageMeta, SiteConfig, LocalizedContent])
+def test_stored_data_model_rejects_an_unknown_key(model: type[StrictModel]):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        model.model_validate({"unknown": "x"})
+
+
+@pytest.mark.parametrize("path", ["/", "//"])
+def test_localized_content_rejects_a_home_page_path_that_is_the_home_page_itself(path: str):
+    with pytest.raises(ValidationError, match="is the home page itself"):
+        LocalizedContent.model_validate({"home_page_path": path})
+
+
+@pytest.mark.parametrize("path", ["", "/blog/", "/blog/page/about"])
+def test_localized_content_accepts_an_empty_or_page_home_page_path(path: str):
+    assert LocalizedContent.model_validate({"home_page_path": path}).home_page_path == path
+
+
+class _Counts(StrictModel):
+    counts: ReadOnlyMapping[str, int]
+
+
+@pytest.mark.parametrize(
+    ("data", "key"),
+    [({}, "a"), ({"counts": {"a": 1}}, "b"), ({"counts": {"a": 1}}, "a")],
+    ids=["new key in default", "new key in given", "existing key in given"],
+)
+def test_read_only_mapping_cannot_be_changed(data: dict[str, Any], key: str):
+    counts = _Counts.model_validate(data).counts
+
+    with pytest.raises(TypeError):
+        counts[key] = 2  # type: ignore[index]

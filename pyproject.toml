@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "platzky"
-version = "2.0.0-alpha.19"
+version = "2.0.0-alpha.22"
 description = "Not only blog engine"
 authors = []
 license = "MIT"
@@ -16,7 +16,7 @@ click = "^8.1"
 PyYAML = "^6.0"
 Flask-Babel = "^4.0.0"
 Flask-WTF = "^1.2.1"
-gql = ">=3.4,<5.0"
+gql = ">=4.0,<5.0"
 aiohttp = "^3.13.3"
 Flask-Minify = "^0.50"
 google-cloud-storage = ">=2.5,<4.0"
@@ -92,7 +92,8 @@ exclude_lines = [
     "@abstractmethod",
     "@abc.abstractmethod",
     "if TYPE_CHECKING:",
-    "pragma: no cover"
+    "pragma: no cover",
+    "class .*\\bProtocol\\b.*\\):"
 ]
 show_missing = true
 

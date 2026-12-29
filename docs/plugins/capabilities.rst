@@ -141,6 +141,62 @@ Rules to keep in mind:
   content area even where it draws nothing, so give it
   ``pointer-events: none`` and re-enable it on the parts that are visible.
 
+Frontend Events
+---------------
+
+.. versionadded:: 2.0.0
+
+Platzky knows no analytics vendor. It defines one browser event, and leaves
+sending it anywhere to provider plugins: whatever emits needs no provider
+installed, and a provider needs no emitter's cooperation.
+
+The event is ``platzky:track``, a ``CustomEvent`` dispatched on ``document``.
+Its ``detail`` is ``{name, props}``: ``name`` is a string and ``props`` is always
+an object, never ``undefined``.
+
+Markup emits it with attributes. Platzky ships ``track.js`` on every page: a
+click on an element with ``data-track``, or on anything inside it, dispatches
+the event with that attribute as ``name``. Every other ``data-track-*``
+attribute becomes a prop, with the name in camelCase (``data-track-source`` is
+``source``, ``data-track-button-color`` is ``buttonColor``). The part after
+``data-track-`` must start with a letter, otherwise the attribute is ignored.
+Prop values from attributes are always strings.
+
+.. code-block:: html
+
+    <a href="/signup" data-track="signup_click" data-track-source="footer">Sign up</a>
+
+With nested elements the nearest ``[data-track]`` ancestor wins, and an empty
+``data-track`` sends nothing. The listener is registered in the capture phase,
+so a ``stopPropagation`` in a target or bubbling handler cannot hide a click.
+Only clicks are tracked.
+
+Most clicks need no code: use the attributes above. For anything that is not a
+click on an element, such as a changed filter, dispatch the event from your own
+JavaScript. ``dispatchEvent`` is built into the browser, so your script does not
+have to wait for Platzky to load.
+
+.. code-block:: javascript
+
+    document.dispatchEvent(
+      new CustomEvent("platzky:track", {
+        detail: { name: "filter_used", props: { filterName: "color" } },
+      }),
+    );
+
+Rules to keep in mind:
+
+- A provider plugin listens on ``document`` from a script injected into
+  ``<head>``, which registers before any body code runs. Platzky keeps no
+  queue: holding events until the vendor library has loaded is the provider's
+  job (Umami, for one, loads deferred).
+- A tracked link usually navigates away at once, so a provider must send with
+  ``navigator.sendBeacon`` or ``fetch`` with ``keepalive``, or link-click events
+  are lost.
+- Listeners must not mutate ``detail``; other listeners see the same object.
+- Use snake_case event names.
+- Never send personal data: no search text, no user position.
+
 Host-Defined Capabilities
 -------------------------
 

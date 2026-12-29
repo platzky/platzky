@@ -1,23 +1,38 @@
+import re
+from collections.abc import Mapping
 from datetime import date
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from bs4 import BeautifulSoup, Tag
 from flask import Blueprint, url_for
+from flask.testing import FlaskClient
 from flask_babel import get_locale
+from werkzeug.routing import Rule
 from werkzeug.test import TestResponse
 
 from platzky.config import Config
-from platzky.db.json_db import Json
 from platzky.engine import Engine
 from platzky.feature_flags import FakeLogin
 from platzky.language_routing import LOCALE_QUERY_ARG
 from platzky.models import CmsModule
 from platzky.platzky import create_app_from_config
 from platzky.sitemap import SitemapEntry, UrlFor, single_url
-from tests.unit_tests.fake_app import test_app
+from tests.unit_tests.fake_app import build_test_app, test_app
 
 test_app = test_app
+
+_BLOG_HOME_IN_EVERY_LANGUAGE = {
+    "localized_content": {lang: {"home_page_path": "/blog/"} for lang in ("en", "pl")}
+}
+
+
+def _home_page_paths(path_by_language: Mapping[str, str]) -> dict[str, Any]:
+    return {
+        "localized_content": {
+            language: {"home_page_path": path} for language, path in path_by_language.items()
+        }
+    }
 
 
 def test_babel_gets_proper_directories(test_app: Engine):
@@ -35,9 +50,8 @@ def test_logo_has_set_src(test_app: Engine):
     assert found_image.get("src") == "https://example.com/logo.png"
 
 
-def test_if_name_is_shown_if_there_is_no_logo(test_app: Engine):
-    cast(Json, test_app.db).data["site_content"].pop("logo_url")
-    app = test_app.test_client()
+def test_if_name_is_shown_if_there_is_no_logo():
+    app = build_test_app({"logo_url": None}).test_client()
     response = app.get("/")
     soup = BeautifulSoup(response.data, "html.parser")
     assert soup.find("img") is None
@@ -46,9 +60,8 @@ def test_if_name_is_shown_if_there_is_no_logo(test_app: Engine):
     assert branding.get_text() == "testing App Name"
 
 
-def test_favicon_is_applied(test_app: Engine):
-    cast(Json, test_app.db).data["site_content"]["favicon_url"] = "https://example.com/favicon.ico"
-    app = test_app.test_client()
+def test_favicon_is_applied():
+    app = build_test_app({"favicon_url": "https://example.com/favicon.ico"}).test_client()
     response = app.get("/")
     soup = BeautifulSoup(response.data, "html.parser")
     found_ico = soup.find("link", rel="icon")
@@ -87,9 +100,17 @@ def test_www_redirects(use_www: bool):
         "DB": {
             "TYPE": "json",
             "DATA": {
-                "site_content": {
-                    "pages": [{"title": "test", "slug": "test", "contentInMarkdown": "test"}],
-                }
+                "site_config": {},
+                "blog": {
+                    "pages": [
+                        {
+                            "title": "test",
+                            "slug": "test",
+                            "contentInMarkdown": "test",
+                            "language": "en",
+                        }
+                    ],
+                },
             },
         },
     }
@@ -112,7 +133,8 @@ def test_www_redirects(use_www: bool):
 
 
 def _build_home_page_test_app(
-    site_content: dict[str, Any],
+    site_config: dict[str, Any],
+    blog: dict[str, Any] | None = None,
     languages: dict[str, Any] | None = None,
     default_language: str | None = None,
 ):
@@ -122,7 +144,7 @@ def _build_home_page_test_app(
         "USE_WWW": False,
         "BLOG_PREFIX": "/blog",
         "LANGUAGES": languages or {},
-        "DB": {"TYPE": "json", "DATA": {"site_content": site_content}},
+        "DB": {"TYPE": "json", "DATA": {"site_config": site_config, "blog": blog or {}}},
     }
     if default_language is not None:
         config_data["DEFAULT_LANGUAGE"] = default_language
@@ -133,17 +155,20 @@ def _build_home_page_test_app(
 def test_home_page_renders_configured_page():
     app = _build_home_page_test_app(
         {
-            "home_page_path": "/blog/page/about",
+            "localized_content": {"en": {"home_page_path": "/blog/page/about"}},
+        },
+        {
             "pages": [
                 {
                     "title": "About us",
                     "slug": "about",
+                    "language": "en",
                     "contentInMarkdown": "Hello there",
                     "author": "author",
                     "excerpt": "excerpt",
                 }
             ],
-        }
+        },
     )
     response = app.test_client().get("/")
     assert response.status_code == 200
@@ -153,7 +178,9 @@ def test_home_page_renders_configured_page():
 def test_home_page_renders_configured_post():
     app = _build_home_page_test_app(
         {
-            "home_page_path": "/blog/welcome-post",
+            "localized_content": {"en": {"home_page_path": "/blog/welcome-post"}},
+        },
+        {
             "posts": [
                 {
                     "title": "Welcome",
@@ -167,34 +194,11 @@ def test_home_page_renders_configured_post():
                     "comments": [],
                 }
             ],
-        }
+        },
     )
     response = app.test_client().get("/")
     assert response.status_code == 200
     assert b"Welcome to the site" in response.data
-
-
-def test_home_page_falls_back_to_blog_index_when_not_configured():
-    app = _build_home_page_test_app(
-        {
-            "posts": [
-                {
-                    "title": "Latest post",
-                    "slug": "latest-post",
-                    "language": "en",
-                    "excerpt": "excerpt",
-                    "author": "author",
-                    "tags": [],
-                    "contentInMarkdown": "content",
-                    "date": "2021-02-19",
-                    "comments": [],
-                }
-            ],
-        }
-    )
-    response = app.test_client().get("/")
-    assert response.status_code == 200
-    assert b"Latest post" in response.data
 
 
 _BILINGUAL_LANGUAGES = {
@@ -205,6 +209,7 @@ _ABOUT_PAGES = [
     {
         "title": "About us",
         "slug": "about",
+        "language": "en",
         "contentInMarkdown": "Hello there",
         "author": "author",
         "excerpt": "excerpt",
@@ -212,6 +217,7 @@ _ABOUT_PAGES = [
     {
         "title": "O nas",
         "slug": "o-nas",
+        "language": "pl",
         "contentInMarkdown": "Witaj",
         "author": "author",
         "excerpt": "excerpt",
@@ -219,12 +225,15 @@ _ABOUT_PAGES = [
 ]
 
 
-def _build_bilingual_home_page_test_app(pl_home_path: str = "/blog/page/o-nas") -> Engine:
+def _build_bilingual_home_page_test_app() -> Engine:
     return _build_home_page_test_app(
         {
-            "home_page_path": {"default": "/blog/page/about", "pl": pl_home_path},
-            "pages": _ABOUT_PAGES,
+            "localized_content": {
+                "en": {"home_page_path": "/blog/page/about"},
+                "pl": {"home_page_path": "/blog/page/o-nas"},
+            },
         },
+        {"pages": _ABOUT_PAGES},
         languages=_BILINGUAL_LANGUAGES,
         default_language="en",
     )
@@ -237,42 +246,44 @@ def test_home_page_ignores_accept_language():
     assert b"Hello there" in response.data
 
 
-@pytest.mark.parametrize("pl_home_path", ["/blog/page/o-nas", "/pl/blog/page/o-nas"])
-def test_home_page_resolves_domainless_language_home(pl_home_path: str):
-    app = _build_bilingual_home_page_test_app(pl_home_path)
+def test_home_page_resolves_domainless_language_home():
+    app = _build_bilingual_home_page_test_app()
     response = app.test_client().get("/pl/")
     assert response.status_code == 200
     assert b"Witaj" in response.data
 
 
 def test_home_page_404s_when_configured_path_does_not_resolve():
-    app = _build_home_page_test_app({"home_page_path": "/blog/page/does-not-exist"})
+    app = _build_home_page_test_app(
+        {"localized_content": {"en": {"home_page_path": "/blog/page/does-not-exist"}}}
+    )
     response = app.test_client().get("/")
     assert response.status_code == 404
 
 
-def test_home_page_falls_back_when_configured_path_is_root():
+def _main_content(response: TestResponse) -> Tag | None:
+    return BeautifulSoup(response.data, "html.parser").find("main")
+
+
+def test_default_language_without_a_home_page_path_shows_the_blog_index_at_its_home():
     app = _build_home_page_test_app(
-        {
-            "home_page_path": "/",
-            "posts": [
-                {
-                    "title": "Latest post",
-                    "slug": "latest-post",
-                    "language": "en",
-                    "excerpt": "excerpt",
-                    "author": "author",
-                    "tags": [],
-                    "contentInMarkdown": "content",
-                    "date": "2021-02-19",
-                    "comments": [],
-                }
-            ],
-        }
+        _home_page_paths({"pl": "/blog/page/o-nas"}),
+        _POSTS_AND_PAGES,
+        languages=_BILINGUAL_LANGUAGES,
+        default_language="en",
     )
-    response = app.test_client().get("/")
-    assert response.status_code == 200
-    assert b"Latest post" in response.data
+    client = app.test_client()
+    home, blog_index = client.get("/"), client.get("/blog/")
+
+    assert (home.status_code, blog_index.status_code) == (200, 200)
+    assert b"Welcome" in blog_index.data
+    assert _main_content(home) == _main_content(blog_index)
+
+
+def test_home_page_path_to_a_post_only_route_shows_the_404_page():
+    app = _build_home_page_test_app(_home_page_paths({"en": "/form"}), {})
+    app.add_url_rule("/form", "form", lambda: "Sent", methods=["POST"])
+    assert app.test_client().get("/").status_code == 404
 
 
 def test_that_404_page_title_includes_app_name(test_app: Engine):
@@ -329,7 +340,7 @@ def _build_dedicated_domain_test_app() -> Engine:
             "en": {"name": "English", "flag": "gb", "country": "GB", "domain": "en.example.com"},
             "pl": {"name": "polski", "flag": "pl", "country": "PL", "domain": "pl.example.com"},
         },
-        "DB": {"TYPE": "json", "DATA": {"site_content": {}}},
+        "DB": {"TYPE": "json", "DATA": {"site_config": _BLOG_HOME_IN_EVERY_LANGUAGE}},
     }
     config = Config.model_validate(config_data)
     return create_app_from_config(config)
@@ -369,7 +380,7 @@ def test_locale_defaults_to_the_language_whose_domain_includes_a_port():
                 "domain": "pl.example.com:5000",
             },
         },
-        "DB": {"TYPE": "json", "DATA": {"site_content": {}}},
+        "DB": {"TYPE": "json", "DATA": {"site_config": _BLOG_HOME_IN_EVERY_LANGUAGE}},
     }
     config = Config.model_validate(config_data)
     app = create_app_from_config(config)
@@ -398,7 +409,7 @@ def test_locale_does_not_match_domain_on_a_different_port():
                 "domain": "pl.example.com:5000",
             },
         },
-        "DB": {"TYPE": "json", "DATA": {"site_content": {}}},
+        "DB": {"TYPE": "json", "DATA": {"site_config": {}}},
     }
     config = Config.model_validate(config_data)
     app = create_app_from_config(config)
@@ -410,7 +421,7 @@ def test_locale_does_not_match_domain_on_a_different_port():
 
 
 def test_domain_without_a_port_does_not_match_a_host_with_one():
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get("/blog/", headers={"Host": "example.de:5000"})
     assert _language_indicator(response) == "en"
 
@@ -636,9 +647,17 @@ def test_is_enabled_with_flag_on():
         "DB": {
             "TYPE": "json",
             "DATA": {
-                "site_content": {
-                    "pages": [{"title": "test", "slug": "test", "contentInMarkdown": "test"}],
-                }
+                "site_config": {},
+                "blog": {
+                    "pages": [
+                        {
+                            "title": "test",
+                            "slug": "test",
+                            "contentInMarkdown": "test",
+                            "language": "en",
+                        }
+                    ],
+                },
             },
         },
     }
@@ -670,7 +689,7 @@ def _link_hrefs(response: TestResponse) -> list[str]:
 
 
 def test_domainless_language_prefix_sets_the_locale(test_app: Engine):
-    response = test_app.test_client().get("/pl/blog/page/test")
+    response = test_app.test_client().get("/pl/blog/page/test-pl")
     assert response.status_code == 200
     assert _language_indicator(response) == "pl"
 
@@ -681,7 +700,7 @@ def test_accept_language_does_not_change_the_locale(test_app: Engine):
 
 
 def test_anonymous_page_view_sets_no_cookie(test_app: Engine):
-    response = test_app.test_client().get("/pl/blog/page/test")
+    response = test_app.test_client().get("/pl/blog/page/test-pl")
     assert "Set-Cookie" not in response.headers
 
 
@@ -782,6 +801,119 @@ def test_url_for_follows_the_language_of_the_request(test_app: Engine):
         assert url_for("blog.get_post", post_slug="x") == "/blog/x"
 
 
+@pytest.mark.parametrize(
+    ("host", "path", "language", "url"),
+    [
+        ("example.com", "/blog/", "pl", "/pl/blog/"),
+        ("example.com", "/pl/blog/", "en", "/blog/"),
+        ("example.com", "/pl/blog/", "pl", "/pl/blog/"),
+        ("example.com", "/blog/", "de", "http://example.de/blog/"),
+        ("example.com", "/pl/blog/", "de", "http://example.de/blog/"),
+        ("example.de", "/blog/", "pl", "http://example.com/pl/blog/"),
+        ("example.de", "/blog/", "en", "http://example.com/blog/"),
+        ("example.de", "/blog/", "de", "/blog/"),
+    ],
+)
+def test_url_for_language_points_at_where_that_language_is_served(
+    host: str, path: str, language: str, url: str
+):
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    with app.test_request_context(path, headers={"Host": host}):
+        assert app.url_for_language("blog.all_posts", language) == url
+
+
+@pytest.mark.parametrize(
+    ("language", "options", "url"),
+    [
+        ("pl", {}, "/pl/blog/"),
+        ("pl", {"_external": True}, "http://example.com/pl/blog/"),
+        ("pl", {"_scheme": "https"}, "https://example.com/pl/blog/"),
+        ("de", {"_scheme": "https"}, "https://example.de/blog/"),
+    ],
+)
+def test_url_for_language_is_absolute_when_asked_to(
+    language: str, options: dict[str, Any], url: str
+):
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    with app.test_request_context("/blog/", headers={"Host": "example.com"}):
+        assert app.url_for_language("blog.all_posts", language, **options) == url
+
+
+def test_url_for_language_resolves_an_endpoint_relative_to_the_blueprint():
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    with app.test_request_context("/blog/", headers={"Host": "example.com"}):
+        assert app.url_for_language(".all_posts", "pl") == "/pl/blog/"
+
+
+@pytest.mark.parametrize(
+    ("language", "values", "url"),
+    [
+        ("pl", {"post_slug": "x", "_anchor": "top"}, "/pl/blog/x#top"),
+        ("de", {"post_slug": "x", "page": 2}, "http://example.de/blog/x?page=2"),
+        ("pl", {"post_slug": "x", "language": "fr"}, "/pl/blog/x?language=fr"),
+    ],
+)
+def test_url_for_language_passes_values_through(language: str, values: dict[str, object], url: str):
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    with app.test_request_context("/blog/", headers={"Host": "example.com"}):
+        assert app.url_for_language("blog.get_post", language, **values) == url
+
+
+def test_url_for_language_needs_a_multilang_endpoint_for_a_domainless_language():
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    _register_books(app)
+    with app.test_request_context("/blog/", headers={"Host": "example.com"}):
+        assert app.url_for_language("books.isbn_lookup", "en") == "/books/isbn-lookup"
+        assert app.url_for_language("books.isbn_lookup", "de") == (
+            "http://example.de/books/isbn-lookup"
+        )
+        with pytest.raises(ValueError, match="is not registered with multilang=True"):
+            app.url_for_language("books.isbn_lookup", "pl")
+
+
+@pytest.mark.parametrize("configured", [{}, {"LANGUAGES": {}}])
+def test_sitemap_lists_the_default_language_without_configured_languages(
+    configured: dict[str, object],
+):
+    config = Config.model_validate(
+        {
+            "APP_NAME": "testingApp",
+            "SECRET_KEY": "secret",  # NOSONAR - hardcoded secret acceptable in tests
+            "USE_WWW": False,
+            "BLOG_PREFIX": "/blog",
+            "DB": {"TYPE": "json", "DATA": {"site_config": {}}},
+            **configured,
+        }
+    )
+    response = create_app_from_config(config).test_client().get("/sitemap.xml")
+    assert response.status_code == 200
+    assert "<loc>http://localhost/</loc>" in response.text
+    assert "<loc>http://localhost/blog/</loc>" not in response.text
+
+
+def test_url_for_language_rejects_an_unconfigured_language():
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    with app.test_request_context("/blog/", headers={"Host": "example.com"}):
+        assert app.url_for_language("blog.all_posts", "en") == "/blog/"
+        with pytest.raises(ValueError, match="'fr' is not a configured language"):
+            app.url_for_language("blog.all_posts", "fr")
+
+
+@pytest.mark.parametrize(
+    ("host", "path", "hrefs"),
+    [
+        ("example.com", "/blog/", ["/", "/pl/", "http://example.de/"]),
+        ("example.com", "/pl/blog/", ["/", "/pl/", "http://example.de/"]),
+        ("example.de", "/blog/", ["http://example.com/", "http://example.com/pl/", "/"]),
+    ],
+)
+def test_language_switcher_links_each_language_home(host: str, path: str, hrefs: list[str]):
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    response = app.test_client().get(path, headers={"Host": host})
+    soup = BeautifulSoup(response.data, "html.parser")
+    assert [str(a.get("href")) for a in soup.select(".dropdown-item")] == hrefs
+
+
 def _post(slug: str, title: str, language: str) -> dict[str, Any]:
     return {
         "title": title,
@@ -798,6 +930,7 @@ def _post(slug: str, title: str, language: str) -> dict[str, Any]:
 
 def _build_bilingual_blog_test_app() -> Engine:
     return _build_home_page_test_app(
+        {},
         {
             "posts": [
                 _post("english-post", "English post", "en"),
@@ -829,12 +962,13 @@ def _blog_head(response: TestResponse) -> tuple[str, str]:
 
 def test_blog_index_has_meta_in_its_language():
     app = _build_home_page_test_app(
+        {},
         {
             "posts": [
                 _post("the-hobbit", "The Hobbit", "en"),
                 _post("hobbit", "Hobbit", "pl"),
             ],
-            "blog_meta": {
+            "meta": {
                 "en": {"title": "Reading notes", "description": "Notes on Tolkien's books."},
                 "pl": {"title": "Notatki", "description": "Notatki o książkach Tolkiena."},
             },
@@ -855,10 +989,8 @@ def test_blog_index_has_meta_in_its_language():
 
 def test_blog_index_without_meta_uses_defaults():
     app = _build_home_page_test_app(
-        {
-            "posts": [_post("the-hobbit", "The Hobbit", "en")],
-            "app_description": {"en": "A site about Tolkien's books."},
-        },
+        {"app_description": "A site about Tolkien's books."},
+        {"posts": [_post("the-hobbit", "The Hobbit", "en")]},
     )
     assert _blog_head(app.test_client().get("/blog/")) == (
         "Blog – testingApp",  # noqa: RUF001
@@ -889,7 +1021,7 @@ def test_domainless_language_feed_links_to_prefixed_posts():
     assert b"http://localhost/pl/blog/polski-wpis" in response.data
 
 
-def _build_three_language_test_app() -> Engine:
+def _build_app_with_domainless_pl_and_en_de_domains() -> Engine:
     config = Config.model_validate(
         {
             "APP_NAME": "testingApp",
@@ -902,15 +1034,24 @@ def _build_three_language_test_app() -> Engine:
                 "pl": {"name": "polski", "flag": "pl", "country": "PL"},
                 "de": {"name": "Deutsch", "flag": "de", "country": "DE", "domain": "example.de"},
             },
-            "DB": {"TYPE": "json", "DATA": {"site_content": {"pages": _ABOUT_PAGES}}},
+            "DB": {
+                "TYPE": "json",
+                "DATA": {
+                    # A home of its own, so the blog index is a page like any other.
+                    "site_config": {
+                        "localized_content": {"en": {"home_page_path": "/blog/page/home"}}
+                    },
+                    "blog": {"pages": _ABOUT_PAGES},
+                },
+            },
         }
     )
     return create_app_from_config(config)
 
 
 def test_domainless_language_is_served_on_the_main_host():
-    app = _build_three_language_test_app()
-    response = app.test_client().get("/pl/blog/page/about", headers={"Host": "example.com"})
+    app = _build_app_with_domainless_pl_and_en_de_domains()
+    response = app.test_client().get("/pl/blog/page/o-nas", headers={"Host": "example.com"})
     assert response.status_code == 200
 
 
@@ -926,21 +1067,21 @@ def test_domainless_language_is_served_on_the_main_host():
 def test_language_prefix_redirects_to_where_the_language_is_served(
     host: str, path: str, location: str
 ):
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get(path, headers={"Host": host})
     assert response.status_code == 308
     assert response.location == location
 
 
 def test_language_prefix_redirect_keeps_the_request_method():
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().post("/pl/blog/some-post", headers={"Host": "example.de"})
     assert response.status_code == 308
     assert response.location == "http://example.com/pl/blog/some-post"
 
 
 def test_sitemap_omits_the_default_language_prefix():
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get("/sitemap.xml", headers={"Host": "example.com"})
     assert "http://example.com/en/" not in response.text
 
@@ -950,7 +1091,7 @@ def test_sitemap_omits_the_default_language_prefix():
     [("example.com", "/blog/"), ("example.com", "/pl/blog/"), ("example.de", "/blog/")],
 )
 def test_hreflang_links_point_at_the_same_page_in_each_language(host: str, path: str):
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get(path, headers={"Host": host})
     assert _hreflang_urls(response) == {
         "en": "http://example.com/blog/",
@@ -961,7 +1102,7 @@ def test_hreflang_links_point_at_the_same_page_in_each_language(host: str, path:
 
 
 def test_content_pages_have_no_hreflang_links():
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get("/blog/page/about", headers={"Host": "example.com"})
     assert _hreflang_urls(response) == {}
 
@@ -978,6 +1119,7 @@ def _language_suggestion_urls(response: TestResponse) -> dict[str, str]:
 
 def test_single_language_site_suggests_no_language():
     app = _build_home_page_test_app(
+        {},
         {"pages": _ABOUT_PAGES},
         languages={"en": _BILINGUAL_LANGUAGES["en"]},
         default_language="en",
@@ -1009,13 +1151,13 @@ def test_single_language_site_suggests_no_language():
 def test_language_suggestion_offers_the_same_page_in_other_languages(
     host: str, path: str, expected: dict[str, str]
 ):
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get(path, headers={"Host": host})
     assert _language_suggestion_urls(response) == expected
 
 
 def test_language_suggestion_offers_home_pages_for_content_pages():
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get("/blog/page/about", headers={"Host": "example.com"})
     assert _language_suggestion_urls(response) == {
         "pl": "http://example.com/pl/",
@@ -1045,7 +1187,15 @@ def test_www_domains_serve_and_link_their_languages():
                     "domain": "www.example.de",
                 },
             },
-            "DB": {"TYPE": "json", "DATA": {"site_content": {}}},
+            "DB": {
+                "TYPE": "json",
+                "DATA": {
+                    # A home of its own, so the blog index is a page like any other.
+                    "site_config": {
+                        "localized_content": {"en": {"home_page_path": "/blog/page/home"}}
+                    },
+                },
+            },
         }
     )
     client = create_app_from_config(config).test_client()
@@ -1056,10 +1206,10 @@ def test_www_domains_serve_and_link_their_languages():
 
 @pytest.mark.parametrize(("host", "lists_pl"), [("example.com", True), ("example.de", False)])
 def test_sitemap_lists_domainless_languages_on_the_main_host_only(host: str, lists_pl: bool):
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     response = app.test_client().get("/sitemap.xml", headers={"Host": host})
-    assert f"http://{host}/blog/" in response.text
-    assert (f"http://{host}/pl/blog/" in response.text) is lists_pl
+    assert f"<loc>http://{host}/</loc>" in response.text
+    assert (f"<loc>http://{host}/pl/</loc>" in response.text) is lists_pl
 
 
 def _babel_locale() -> str:
@@ -1067,7 +1217,7 @@ def _babel_locale() -> str:
 
 
 def _build_api_test_app() -> Engine:
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     app.config["WTF_CSRF_ENABLED"] = False
     api = Blueprint("api", __name__, url_prefix="/api")
     api.add_url_rule("/greeting", "greeting", _babel_locale, query_locale=True)
@@ -1156,7 +1306,7 @@ def test_query_locale_differing_from_a_rule_without_a_view_is_rejected(
 
 @pytest.mark.parametrize(("query", "url"), [("?lang=pl", "/pl/blog/"), ("", "/blog/")])
 def test_url_for_in_query_locale_route_follows_the_query_language(query: str, url: str):
-    app = _build_three_language_test_app()
+    app = _build_app_with_domainless_pl_and_en_de_domains()
     api = Blueprint("api", __name__, url_prefix="/api")
     api.add_url_rule(
         "/blog-link", "blog_link", lambda: url_for("blog.all_posts"), query_locale=True
@@ -1170,3 +1320,270 @@ def test_query_locale_does_not_change_pages():
     client = _build_api_test_app().test_client()
     response = client.get("/blog/?lang=pl", headers={"Host": "example.com"})
     assert _language_indicator(response) == "en"
+
+
+def _build_fallback_home_page_test_app() -> Engine:
+    return _build_home_page_test_app(
+        _home_page_paths({"en": "/blog/page/about"}),
+        {"pages": _ABOUT_PAGES},
+        languages=_BILINGUAL_LANGUAGES,
+        default_language="en",
+    )
+
+
+def test_language_without_a_home_page_path_does_not_show_a_default_language_page():
+    client = _build_fallback_home_page_test_app().test_client()
+
+    assert client.get("/").status_code == 200
+    assert b"Hello there" in client.get("/blog/page/about").data
+    assert (client.get("/pl/").status_code, client.get("/pl/blog/page/about").status_code) == (
+        404,
+        404,
+    )
+
+
+_POSTS_AND_PAGES = {
+    "pages": _ABOUT_PAGES,
+    "posts": [
+        {
+            "title": "Welcome",
+            "slug": "welcome-post",
+            "language": "en",
+            "excerpt": "excerpt",
+            "author": "author",
+            "tags": [],
+            "contentInMarkdown": "Welcome to the site",
+            "date": "2021-02-19",
+            "comments": [],
+        }
+    ],
+}
+
+
+def test_home_page_path_without_its_route_trailing_slash_shows_the_route_page():
+    app = _build_home_page_test_app(_home_page_paths({"en": "/blog"}), _POSTS_AND_PAGES)
+    client = app.test_client()
+    home, blog_index = client.get("/"), client.get("/blog/")
+
+    assert (home.status_code, blog_index.status_code) == (200, 200)
+    assert b"Welcome" in blog_index.data
+    assert _main_content(home) == _main_content(blog_index)
+
+
+def test_home_page_path_with_a_non_ascii_slug_shows_the_route_page():
+    tortoise = {**_ABOUT_PAGES[0], "title": "Żółw", "slug": "żółw", "contentInMarkdown": "Powolny"}
+    app = _build_home_page_test_app(
+        _home_page_paths({"en": "/blog//page/żółw"}), {"pages": [tortoise]}
+    )
+
+    home = app.test_client().get("/")
+
+    assert home.status_code == 200
+    assert "Powolny" in home.text
+
+
+@pytest.mark.parametrize(("path", "status"), [("/later/", 200), ("/later", 200), ("/other", 404)])
+def test_home_page_path_to_a_route_registered_later_is_matched_on_request(path: str, status: int):
+    app = _build_home_page_test_app(_home_page_paths({"en": path}), {})
+    app.add_url_rule("/later/", "later", lambda: "Later")
+
+    assert app.test_client().get("/").status_code == status
+
+
+def _home_page_test_app_with_redirects(path: str) -> Engine:
+    app = _build_home_page_test_app(_home_page_paths({"en": path}), {})
+    app.add_url_rule("/new", "new", lambda: "New page")
+    app.url_map.add(Rule("/old", redirect_to="/new"))
+    app.url_map.add(Rule("/older", redirect_to="/old"))
+    app.url_map.add(Rule("/away", redirect_to="https://example.de/new"))
+    return app
+
+
+def test_home_page_path_redirecting_to_a_page_shows_the_page():
+    response = _home_page_test_app_with_redirects("/old").test_client().get("/")
+    assert response.status_code == 200
+    assert response.text == "New page"
+
+
+@pytest.mark.parametrize("path", ["/older", "/away"])
+def test_home_page_path_redirecting_to_a_redirect_or_another_host_shows_the_404_page(path: str):
+    assert _home_page_test_app_with_redirects(path).test_client().get("/").status_code == 404
+
+
+_TRILINGUAL_DOMAINS = {
+    "en": {"name": "English", "flag": "gb", "country": "GB", "domain": "en.example.com"},
+    "pl": {"name": "polski", "flag": "pl", "country": "PL", "domain": "pl.example.com"},
+    "uk": {"name": "Українська", "flag": "ua", "country": "UA"},
+}
+_PAGES_IN_EACH_LANGUAGE = [
+    {**page, "slug": slug, "language": language}
+    for slug, language, page in (
+        ("about", "en", _ABOUT_PAGES[0]),
+        ("contact", "en", _ABOUT_PAGES[0]),
+        ("o-nas", "pl", _ABOUT_PAGES[1]),
+        ("pro-nas", "pl", _ABOUT_PAGES[1]),
+    )
+]
+
+
+def _canonical(response: TestResponse) -> str:
+    assert response.status_code == 200
+    link = BeautifulSoup(response.data, "html.parser").find("link", rel="canonical")
+    assert isinstance(link, Tag)
+    return str(link.get("href"))
+
+
+def _hreflangs(response: TestResponse) -> dict[str, str]:
+    assert response.status_code == 200
+    links = BeautifulSoup(response.data, "html.parser").find_all("link", rel="alternate")
+    return {str(link.get("hreflang")): str(link.get("href")) for link in links}
+
+
+def _sitemap_locs(client: FlaskClient, host: str = "localhost") -> set[str]:
+    response = client.get("/sitemap.xml", base_url=f"http://{host}")
+    return set(re.findall(r"<loc>(.*?)</loc>", response.text))
+
+
+def _build_home_target_test_app(
+    paths: Mapping[str, str], languages: Mapping[str, Any] = _BILINGUAL_LANGUAGES
+) -> Engine:
+    return _build_home_page_test_app(
+        _home_page_paths(paths),
+        {
+            "pages": _PAGES_IN_EACH_LANGUAGE,
+            # A post in each language, as a blog index without one is not found.
+            "posts": [_post(f"post-{lang}", f"Post {lang}", lang) for lang in ("en", "pl", "uk")],
+        },
+        languages=dict(languages),
+        default_language="en",
+    )
+
+
+def test_page_at_the_home_page_path_has_the_home_as_its_canonical_url():
+    client = _build_home_target_test_app({"en": "/blog/page/about"}).test_client()
+
+    assert _canonical(client.get("/")) == "http://localhost/"
+    assert _canonical(client.get("/blog/page/about")) == "http://localhost/"
+    assert _canonical(client.get("/blog/page/contact")) == "http://localhost/blog/page/contact"
+
+
+def test_language_showing_the_default_language_path_has_its_own_home_as_canonical_url():
+    client = _build_home_target_test_app({"en": "/blog/"}).test_client()
+
+    assert _canonical(client.get("/pl/")) == "http://localhost/pl/"
+    assert _canonical(client.get("/pl/blog/")) == "http://localhost/pl/"
+    assert _canonical(client.get("/pl/blog/page/o-nas")) == "http://localhost/pl/blog/page/o-nas"
+
+
+def test_blog_index_shown_as_the_home_has_the_home_as_its_canonical_url():
+    client = _build_home_target_test_app({}).test_client()
+
+    assert _canonical(client.get("/")) == "http://localhost/"
+    assert _canonical(client.get("/blog/")) == "http://localhost/"
+    assert _canonical(client.get("/pl/blog/")) == "http://localhost/pl/"
+    assert _canonical(client.get("/blog/page/about")) == "http://localhost/blog/page/about"
+
+
+def test_home_page_path_in_another_form_has_the_home_as_canonical_url_of_the_page():
+    client = _build_home_target_test_app({"en": "/blog"}).test_client()
+
+    assert _canonical(client.get("/blog/")) == "http://localhost/"
+
+
+def test_languages_with_their_own_domain_and_prefix_have_their_home_as_canonical_url():
+    client = _build_home_target_test_app(
+        {"en": "/blog/page/about", "pl": "/blog/page/o-nas", "uk": "/blog/"}, _TRILINGUAL_DOMAINS
+    ).test_client()
+
+    def canonical(host: str, path: str) -> str:
+        return _canonical(client.get(path, base_url=f"http://{host}"))
+
+    assert canonical("en.example.com", "/blog/page/about") == "http://en.example.com/"
+    assert canonical("pl.example.com", "/blog/page/o-nas") == "http://pl.example.com/"
+    assert canonical("pl.example.com", "/blog/page/pro-nas") == (
+        "http://pl.example.com/blog/page/pro-nas"
+    )
+    assert canonical("en.example.com", "/uk/blog/") == "http://en.example.com/uk/"
+    assert canonical("en.example.com", "/blog/") == "http://en.example.com/blog/"
+    assert (
+        canonical("en.example.com", "/uk/blog/post-uk") == "http://en.example.com/uk/blog/post-uk"
+    )
+
+
+def test_sitemap_lists_each_home_and_not_the_page_it_shows():
+    client = _build_home_target_test_app({"en": "/blog/page/about"}).test_client()
+
+    locs = _sitemap_locs(client)
+
+    assert {"http://localhost/", "http://localhost/pl/"} <= locs
+    assert "http://localhost/blog/page/about" not in locs
+    assert {"http://localhost/blog/page/contact", "http://localhost/pl/blog/page/o-nas"} <= locs
+
+
+def test_sitemap_leaves_out_each_languages_own_home_page_path():
+    client = _build_home_target_test_app(
+        {"en": "/blog/page/about", "pl": "/blog/page/o-nas"}
+    ).test_client()
+
+    locs = _sitemap_locs(client)
+
+    assert "http://localhost/blog/page/about" not in locs
+    assert "http://localhost/pl/blog/page/o-nas" not in locs
+    assert {"http://localhost/blog/page/contact", "http://localhost/pl/blog/page/pro-nas"} <= locs
+
+
+def test_sitemap_leaves_out_the_blog_index_shown_as_the_home():
+    locs = _sitemap_locs(_build_home_target_test_app({}).test_client())
+
+    assert {"http://localhost/", "http://localhost/pl/"} <= locs
+    assert {"http://localhost/blog/", "http://localhost/pl/blog/"}.isdisjoint(locs)
+
+
+def test_sitemap_of_a_language_domain_leaves_out_the_page_its_home_shows():
+    client = _build_home_target_test_app(
+        {"en": "/blog/page/about", "pl": "/blog/page/o-nas"}, _TRILINGUAL_DOMAINS
+    ).test_client()
+
+    locs = _sitemap_locs(client, "pl.example.com")
+
+    assert "http://pl.example.com/" in locs
+    assert "http://pl.example.com/blog/page/o-nas" not in locs
+    assert "http://pl.example.com/blog/page/pro-nas" in locs
+
+
+def test_home_page_has_hreflang_links_for_every_language_even_without_a_path_of_its_own():
+    client = _build_home_target_test_app({"en": "/blog/page/about"}).test_client()
+
+    assert _hreflangs(client.get("/")) == {
+        "en": "http://localhost/",
+        "pl": "http://localhost/pl/",
+        "x-default": "http://localhost/",
+    }
+
+
+def test_page_shown_as_the_home_has_the_homes_as_its_hreflang_links():
+    client = _build_home_target_test_app({"en": "/blog/page/about"}).test_client()
+    homes = {
+        "en": "http://localhost/",
+        "pl": "http://localhost/pl/",
+        "x-default": "http://localhost/",
+    }
+
+    assert _hreflangs(client.get("/blog/page/about")) == homes
+    assert _hreflangs(client.get("/blog/page/contact")) == {}
+
+
+def test_blog_index_shown_as_the_home_has_the_homes_as_its_hreflang_links():
+    shown = _build_home_target_test_app({}).test_client()
+    not_shown = _build_home_target_test_app({"en": "/blog/page/about"}).test_client()
+
+    assert _hreflangs(shown.get("/blog/")) == {
+        "en": "http://localhost/",
+        "pl": "http://localhost/pl/",
+        "x-default": "http://localhost/",
+    }
+    assert _hreflangs(not_shown.get("/blog/")) == {
+        "en": "http://localhost/blog/",
+        "pl": "http://localhost/pl/blog/",
+        "x-default": "http://localhost/blog/",
+    }

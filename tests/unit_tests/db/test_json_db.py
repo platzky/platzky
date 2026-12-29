@@ -1,40 +1,47 @@
 import datetime
+from datetime import timezone
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
-from platzky.db.exceptions import DBError, NotFoundError, ReadOnlyStorageError
+from platzky.db.exceptions import (
+    InvalidDataError,
+    NotFoundError,
+)
 from platzky.db.json_db import Json, JsonDbConfig, db_from_config
-from platzky.db.json_stores import MemoryStore, ReadOnlyStore
-from platzky.models import Footer, MenuItem, Page, PageMeta, Post
+from platzky.db.json_stores import MemoryStore
+from platzky.db.site_config_repository import LocalizedContent, SiteConfig
+from platzky.models import Page
 
 
 class TestJsonDbConfig:
     def test_model_validation(self):
         config_data = {
             "TYPE": "json_db",
-            "DATA": {"site_content": {"app_description": {"en": "Test"}}},
+            "DATA": {"site_config": {"app_description": "Test"}},
         }
         config = JsonDbConfig.model_validate(config_data)
-        assert config.data == {"site_content": {"app_description": {"en": "Test"}}}
+        assert config.data == {"site_config": {"app_description": "Test"}}
 
 
 class TestFactoryFunctions:
     def test_db_from_config(self):
-        config = JsonDbConfig(TYPE="json_db", DATA={"test": "data"})
+        config = JsonDbConfig(
+            TYPE="json_db", DATA={"site_config": {"app_description": "Configured"}}
+        )
         db = db_from_config(config)
         assert isinstance(db, Json)
-        assert db.data == {"test": "data"}
+        assert db.site_config.get_site_config().app_description == "Configured"
 
 
 class TestJsonDb:
     @pytest.fixture
     def sample_data(self) -> dict[str, Any]:
         return {
-            "site_content": {
-                "app_description": {"en": "English description", "de": "Deutsche Beschreibung"},
+            "site_config": {},
+            "blog": {
                 "posts": [
                     {
                         "title": "Post 1",
@@ -78,15 +85,6 @@ class TestJsonDb:
                         "date": "2023-01-03T00:00:00",
                     }
                 ],
-                "menu_items": {
-                    "en": [{"name": "Home", "url": "/", "weight": 1}],
-                    "de": [{"name": "Startseite", "url": "/", "weight": 1}],
-                },
-                "logo_url": "/logo.png",
-                "favicon_url": "/favicon.ico",
-                "font": "Arial",
-                "primary_color": "blue",
-                "secondary_color": "green",
             },
             "plugins": {"plugin1": {"config": {}}},
         }
@@ -95,118 +93,51 @@ class TestJsonDb:
     def db(self, sample_data: dict[str, Any]) -> Json:
         return Json(MemoryStore(sample_data))
 
-    def test_get_app_description(self, db: Json):
-        assert db.get_app_description("en") == "English description"
-        assert db.get_app_description("de") == "Deutsche Beschreibung"
-        assert db.get_app_description("fr") == ""
-
-    def test_get_blog_meta(self):
-        blog_meta = {
-            "en": {"title": "Reading notes", "description": "Notes on Tolkien's books."},
-            "pl": {"title": "Notatki", "description": "Notatki o książkach Tolkiena."},
-        }
-        db = Json(MemoryStore({"site_content": {"blog_meta": blog_meta}}))
-        assert db.get_blog_meta("en") == PageMeta(**blog_meta["en"])
-        assert db.get_blog_meta("pl").title == "Notatki"
-        assert db.get_blog_meta("fr") == PageMeta()
-
-    def test_get_blog_meta_not_configured(self, db: Json):
-        assert db.get_blog_meta("en") == PageMeta()
-
-    def test_get_footer(self):
-        footer = {"content": {"en": "Footer", "pl": "Stopka"}}
-        db = Json(MemoryStore({"site_content": {"footer": footer}}))
-        assert db.get_footer("en").content == "Footer"
-        assert db.get_footer("pl").content == "Stopka"
-        assert db.get_footer("fr").content == ""
-
-    def test_get_footer_not_configured(self, db: Json):
-        assert db.get_footer("en") == Footer()
-
-    def test_get_footer_collapsible(self):
-        db = Json(MemoryStore({"site_content": {"footer": {"collapsible": True}}}))
-        assert db.get_footer("en").collapsible is True
-
-    def test_get_footer_collapsible_not_configured(self, db: Json):
-        assert db.get_footer("en").collapsible is False
-
-    def test_get_all_posts(self, db: Json):
-        posts = db.get_all_posts("en")
-        assert len(posts) == 1
-        assert isinstance(posts[0], Post)
-        assert posts[0].title == "Post 1"
-        assert posts[0].slug == "post-1"
-
-        de_posts = db.get_all_posts("de")
-        assert len(de_posts) == 1
-        assert de_posts[0].title == "Post 2"
-
-    def test_get_post(self, db: Json):
-        post = db.get_post("post-1")
-        assert isinstance(post, Post)
-        assert post.title == "Post 1"
-        assert post.slug == "post-1"
-
-    def test_get_post_not_found(self, db: Json):
-        with pytest.raises(NotFoundError, match="Post with slug non-existent not found"):
-            db.get_post("non-existent")
-
     def test_get_post_missing_data(self):
-        db_without_posts = Json(MemoryStore({"site_content": {}}))
-        with pytest.raises(NotFoundError, match="Posts data is missing"):
-            db_without_posts.get_post("any-slug")
+        db_without_posts = Json(MemoryStore({"site_config": {}}))
+        with pytest.raises(NotFoundError, match="Post with slug any-slug not found"):
+            db_without_posts.blog.posts.get("any-slug")
 
-    def test_get_post_with_missing_required_field(self, db: Json):
+    def test_get_post_with_missing_required_field(self, sample_data: dict[str, Any]):
         """ValidationError raised when required field is missing."""
-        db.data["site_content"]["posts"].append(
+        sample_data["blog"]["posts"].append(
             {
                 "slug": "test-post",
+                "language": "en",
                 "author": "Test Author",
                 "contentInMarkdown": "# Test Post",
                 "excerpt": "Test excerpt",
             }
         )
+        db = Json(MemoryStore(sample_data))
 
         with pytest.raises(ValidationError):
-            db.get_post("test-post")
-
-    def test_get_all_pages(self, db: Json):
-        pages = db.get_all_pages("en")
-        assert [page.slug for page in pages] == ["page-1"]
-        assert db.get_all_pages("de") == []
-
-    def test_get_page(self, db: Json):
-        page = db.get_page("page-1")
-        assert isinstance(page, Post)
-        assert page.title == "Page 1"
-        assert page.slug == "page-1"
-
-    def test_get_page_not_found(self, db: Json):
-        with pytest.raises(NotFoundError, match="Page with slug non-existent not found"):
-            db.get_page("non-existent")
+            db.blog.posts.get("test-post")
 
     def test_get_page_with_minimal_fields(self):
         """Pages can be loaded with only required fields.
 
         Regression test for a bug where pages required all Post fields
-        (comments, tags, language, date) even though they should be optional.
+        (comments, tags, date) even though they should be optional.
         """
         minimal_page_data = {
-            "site_content": {
+            "site_config": {},
+            "blog": {
                 "pages": [
                     {
                         "title": "About Us",
                         "slug": "about",
+                        "language": "en",
                         "author": "Site Admin",
                         "contentInMarkdown": "# About\n\nWelcome to our site.",
                         "excerpt": "Learn more about us",
                         "coverImage": {"url": "/images/about.jpg"},
                     }
                 ]
-            }
+            },
         }
         db = Json(MemoryStore(minimal_page_data))
-        page = db.get_page("about")
+        page = db.blog.pages.get("about")
 
         assert isinstance(page, Page)
         assert page.title == "About Us"
@@ -216,105 +147,11 @@ class TestJsonDb:
         assert page.tags == []
         assert page.date is None
 
-    def test_get_menu_items_in_lang(self, db: Json):
-        menu_items = db.get_menu_items_in_lang("en")
-        assert len(menu_items) == 1
-        assert isinstance(menu_items[0], MenuItem)
-        assert menu_items[0].name == "Home"
-
-        de_menu_items = db.get_menu_items_in_lang("de")
-        assert len(de_menu_items) == 1
-        assert de_menu_items[0].name == "Startseite"
-
-        fr_menu_items = db.get_menu_items_in_lang("fr")
-        assert len(fr_menu_items) == 0
-
-    def test_get_posts_by_tag(self, db: Json):
-        assert db.get_posts_by_tag("tag1", "en")[0].slug == "post-1"
-        assert db.get_posts_by_tag("tag2", "en")[0].slug == "post-1"
-        assert db.get_posts_by_tag("tag2", "de")[0].slug == "post-2"
-        assert len(db.get_posts_by_tag("tag3", "en")) == 0
-        assert len(db.get_posts_by_tag("non-existent", "en")) == 0
-        assert len(db.get_posts_by_tag("tag1", "fr")) == 0
-
-    def test_get_posts_by_tag_with_empty_posts(self, db: Json):
-        db.data["site_content"]["posts"] = []
-        posts = list(db.get_posts_by_tag("tag1", "en"))
+    def test_get_posts_by_tag_with_empty_posts(self, sample_data: dict[str, Any]):
+        sample_data["blog"]["posts"] = []
+        db = Json(MemoryStore(sample_data))
+        posts = list(db.blog.posts.get_by_tag("tag1", "en"))
         assert len(posts) == 0
-
-
-class TestJsonDbSiteSettings:
-    @pytest.fixture
-    def db_with_settings(self) -> Json:
-        return Json(
-            MemoryStore(
-                {
-                    "site_content": {
-                        "logo_url": "/logo.png",
-                        "favicon_url": "/favicon.ico",
-                        "font": "Arial",
-                        "primary_color": "blue",
-                        "secondary_color": "green",
-                    }
-                }
-            )
-        )
-
-    @pytest.fixture
-    def db_minimal(self) -> Json:
-        return Json(MemoryStore({"site_content": {}}))
-
-    def test_get_logo_url(self, db_with_settings: Json):
-        assert db_with_settings.get_logo_url() == "/logo.png"
-
-    def test_get_favicon_url(self, db_with_settings: Json):
-        assert db_with_settings.get_favicon_url() == "/favicon.ico"
-
-    def test_get_font(self, db_with_settings: Json):
-        assert db_with_settings.get_font() == "Arial"
-
-    def test_get_primary_color(self, db_with_settings: Json):
-        assert db_with_settings.get_primary_color() == "blue"
-
-    def test_get_primary_color_default(self, db_minimal: Json):
-        assert db_minimal.get_primary_color() == "white"
-
-    def test_get_secondary_color(self, db_with_settings: Json):
-        assert db_with_settings.get_secondary_color() == "green"
-
-    def test_get_secondary_color_default(self, db_minimal: Json):
-        assert db_minimal.get_secondary_color() == "navy"
-
-    def test_get_home_page_path_default(self, db_minimal: Json):
-        assert db_minimal.get_home_page_path("en") is None
-
-    def test_get_home_page_path(self):
-        db = Json(MemoryStore({"site_content": {"home_page_path": "/blog/page/about"}}))
-        assert db.get_home_page_path("en") == "/blog/page/about"
-
-    def test_get_home_page_path_per_locale(self):
-        db = Json(
-            MemoryStore(
-                {
-                    "site_content": {
-                        "home_page_path": {"default": "/blog/", "pl": "/blog/page/o-nas"}
-                    }
-                }
-            )
-        )
-        assert db.get_home_page_path("pl") == "/blog/page/o-nas"
-        assert db.get_home_page_path("en") == "/blog/"
-
-    def test_get_home_page_path_per_locale_no_default(self):
-        db = Json(MemoryStore({"site_content": {"home_page_path": {"pl": "/blog/page/o-nas"}}}))
-        assert db.get_home_page_path("en") is None
-
-    def test_get_home_page_path_present_but_empty_string_is_not_swapped_for_default(self):
-        """Only an absent key falls back to "default" — a present key returns its value as-is."""
-        db = Json(
-            MemoryStore({"site_content": {"home_page_path": {"default": "/blog/", "pl": ""}}})
-        )
-        assert db.get_home_page_path("pl") == ""
 
 
 class TestJsonDbComments:
@@ -323,7 +160,8 @@ class TestJsonDbComments:
         return Json(
             MemoryStore(
                 {
-                    "site_content": {
+                    "site_config": {},
+                    "blog": {
                         "posts": [
                             {
                                 "title": "Post 1",
@@ -337,7 +175,7 @@ class TestJsonDbComments:
                                 "date": "2023-01-01T00:00:00",
                             }
                         ]
-                    }
+                    },
                 }
             )
         )
@@ -347,91 +185,48 @@ class TestJsonDbComments:
 
         with patch("datetime.datetime") as mock_datetime:
             mock_datetime.now.return_value = test_date
-            db.add_comment("Test User", "Great post!", "post-1")
+            db.blog.posts.add_comment("Test User", "Great post!", "post-1")
 
-        post_data = next(
-            p
-            for p in db._get_site_content()["posts"]  # type: ignore[reportPrivateUsage]
-            if p["slug"] == "post-1"
-        )
-        assert len(post_data["comments"]) == 1
-        comment = post_data["comments"][0]
-        assert comment["author"] == "Test User"
-        assert comment["comment"] == "Great post!"
-        assert comment["date"] == "2023-01-01T12:00:00"
-
-    def test_add_comment_to_nonexistent_post(self, db: Json):
-        with pytest.raises(NotFoundError, match="Post with slug non-existent not found"):
-            db.add_comment("Test User", "Comment", "non-existent")
-
-    def test_add_comment_rolls_back_and_logs_on_save_failure(
-        self, caplog: pytest.LogCaptureFixture
-    ):
-        db = Json(
-            ReadOnlyStore(
-                {
-                    "site_content": {
-                        "posts": [
-                            {
-                                "title": "Post 1",
-                                "slug": "post-1",
-                                "language": "en",
-                                "tags": [],
-                                "comments": [],
-                                "author": "Test Author",
-                                "contentInMarkdown": "# Post 1",
-                                "excerpt": "Post 1 excerpt",
-                                "date": "2023-01-01T00:00:00",
-                            }
-                        ]
-                    }
-                }
-            )
-        )
-
-        with (
-            caplog.at_level("ERROR"),
-            pytest.raises(ReadOnlyStorageError),
-        ):
-            db.add_comment("Test User", "Comment", "post-1")
-
-        # The in-memory mutation is rolled back, not left dangling.
-        assert db.data["site_content"]["posts"][0]["comments"] == []
-        assert "Failed to persist comment for post 'post-1'" in caplog.text
-
-
-class TestJsonDbPlugins:
-    def test_get_plugins_data(self):
-        db = Json(MemoryStore({"plugins": {"plugin1": {"config": {}}}}))
-        plugins = db.get_plugins_data()
-        assert len(plugins) == 1
-        assert "plugin1" in plugins
-
-    def test_get_plugins_data_empty(self):
-        db = Json(MemoryStore({}))
-        assert db.get_plugins_data() == {}
+        comments = db.blog.posts.get("post-1").comments
+        assert len(comments) == 1
+        assert comments[0].author == "Test User"
+        assert comments[0].comment == "Great post!"
+        assert comments[0].date == test_date.replace(tzinfo=timezone.utc)
 
 
 class TestJsonDbHealthCheck:
     def test_health_check_success(self):
-        db = Json(MemoryStore({"site_content": {"posts": []}}))
+        db = Json(MemoryStore({"site_config": {}, "blog": {"posts": []}}))
         db.health_check()
 
-    def test_health_check_failure_no_site_content(self):
-        db = Json(MemoryStore({"other_data": "value"}))
-        with pytest.raises(DBError, match="site_content section is missing"):
-            db.health_check()
+    def test_health_check_succeeds_without_sections(self):
+        Json(MemoryStore({"other_data": "value"})).health_check()
 
 
 class TestJsonDbEmptyDb:
-    def test_empty_db_raises_exception_on_operations(self):
+    def test_missing_site_config_section_is_the_defaults(self):
         db = Json(MemoryStore({}))
 
-        with pytest.raises(DBError, match="site_content section is missing"):
-            db.get_all_posts("en")
+        assert db.site_config.get_site_config() == SiteConfig()
+        assert db.site_config.get_localized_content("en") == LocalizedContent()
 
-        with pytest.raises(DBError, match="site_content section is missing"):
-            db.get_logo_url()
+    def test_missing_blog_section_is_an_empty_blog(self):
+        db = Json(MemoryStore({}))
 
-        with pytest.raises(DBError, match="site_content section is missing"):
-            db.get_post("any-slug")
+        assert db.blog.posts.get_all("en") == []
+        assert db.blog.pages.get_all("en") == []
+        with pytest.raises(NotFoundError, match="Post with slug any-slug not found"):
+            db.blog.posts.get("any-slug")
+
+
+class TestJsonDbValidation:
+    @pytest.mark.parametrize(
+        ("document", "problem"),
+        [
+            ({"site_config": {"menu_items": {}}}, r"site_config\.menu_items"),
+            ({"blog": {"posts": None}}, r"blog\.posts"),
+        ],
+    )
+    def test_creation_rejects_an_invalid_section(self, document: dict[str, Any], problem: str):
+        with pytest.raises(InvalidDataError, match=problem):
+            Json(MemoryStore(document))

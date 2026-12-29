@@ -3,8 +3,7 @@
 import logging
 import typing as t
 import urllib.parse
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
-from functools import partial
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import jinja2.ext
 from flask import make_response, redirect, render_template, request
@@ -13,7 +12,6 @@ from flask_babel import force_locale, gettext
 from flask_minify import Minify
 from flask_wtf import CSRFProtect
 from markupsafe import Markup
-from werkzeug.exceptions import HTTPException, MethodNotAllowed, NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.wrappers import Response
 
@@ -26,14 +24,21 @@ from platzky.config import (
 from platzky.content_types import FOOTER, PAGE, POST, ContentSource, ContentType
 from platzky.db.db import DB
 from platzky.db.db_loader import get_db
+from platzky.db.exceptions import NotFoundError
+from platzky.db.site_config_repository import SiteSettings
 from platzky.engine import Engine
 from platzky.feature_flags import FakeLogin
+from platzky.home_page import (
+    home_page_path,
+    home_page_target_response,
+    home_page_target_urls,
+    is_home_target,
+)
 from platzky.language_routing import (
-    LANG_CODE_ARG,
     any_converter,
-    language_url,
 )
 from platzky.login import login
+from platzky.models import LanguageCode
 from platzky.plugin.content_transformer import ContentTransformerPluginBase
 from platzky.plugin.login import LoginPluginBase
 from platzky.plugin.plugin import PluginBase
@@ -150,7 +155,7 @@ def _rendered_footer(app: Engine, content: str) -> Markup:
     return rendered
 
 
-def _language_suggestion(config: Config, lang: str, url: str) -> dict[str, str]:
+def _language_suggestion(config: Config, lang: LanguageCode, url: str) -> dict[str, str]:
     """Return the texts and link of a popup suggesting a language, written in that language.
 
     Args:
@@ -173,14 +178,18 @@ def _language_suggestion(config: Config, lang: str, url: str) -> dict[str, str]:
 
 
 def _language_suggestions(
-    config: Config, locale: str, alternates: Mapping[str, str]
-) -> dict[str, dict[str, str]]:
+    config: Config,
+    locale: LanguageCode,
+    alternates: Mapping[LanguageCode, str],
+    home_url: Callable[[LanguageCode], str],
+) -> dict[LanguageCode, dict[str, str]]:
     """Return a popup suggesting each configured language other than the current page's.
 
     Args:
         config: Application configuration.
         locale: Language of the current page.
         alternates: URLs of the current page in each language, if it has equivalents.
+        home_url: URL of a language's home, for a page without an equivalent in it.
 
     Returns:
         Language codes mapped to their popups.
@@ -189,8 +198,7 @@ def _language_suggestions(
         lang: _language_suggestion(
             config,
             lang,
-            alternates.get(lang)
-            or language_url(config.site_languages, lang, request.scheme, request.host),
+            alternates.get(lang) or home_url(lang),
         )
         for lang in config.languages
         if lang != locale
@@ -211,56 +219,22 @@ def _www_redirection_response(config: Config) -> t.Optional[Response]:
     return redirect_www_to_nonwww()
 
 
-def _change_language_response(config: Config, lang: str) -> Response:
+def _change_language_response(
+    config: Config, lang: LanguageCode, home_url: Callable[[LanguageCode], str]
+) -> Response:
     """Redirect to the home page of a language.
 
     Args:
         config: Application configuration object
         lang: Language code to switch to
+        home_url: URL of a language's home
 
     Returns:
         Redirect to the language's home URL, or 404 if the language is not configured
     """
     if lang not in config.languages:
         return make_response(render_template(_NOT_FOUND_TEMPLATE, title="404"), 404)
-    return redirect(
-        language_url(config.site_languages, lang, request.scheme, request.host), code=302
-    )
-
-
-def _home_page_response(app: Engine, config: Config) -> ResponseReturnValue:
-    """Render the configured homepage, falling back to the blog index.
-
-    Resolves db.get_home_page_path() for the current request's locale through
-    the app's own URL map, so it can point at a page, a post, or any other
-    registered route. Falls back to the blog index if no homepage is
-    configured for that locale, or if the configured path resolves back to
-    this same route (which would otherwise recurse).
-
-    Args:
-        app: Platzky Engine instance
-        config: Application configuration object
-
-    Returns:
-        Rendered HTML of the resolved destination, or the 404 page.
-    """
-    configured_home = app.db.get_home_page_path(app.get_locale())
-    target_path = (
-        configured_home
-        if isinstance(configured_home, str) and configured_home not in {"", "/"}
-        else f"{config.blog_prefix.rstrip('/')}/"
-    )
-    try:
-        endpoint, view_args = app.url_map.bind(request.host).match(target_path, method="GET")
-    except (NotFound, MethodNotAllowed):
-        return render_template(_NOT_FOUND_TEMPLATE, title="404"), 404
-    if endpoint == request.endpoint:
-        return render_template(_NOT_FOUND_TEMPLATE, title="404"), 404
-    view_args = {name: value for name, value in view_args.items() if name != LANG_CODE_ARG}
-    result = app.view_functions[endpoint](**view_args)
-    if isinstance(result, Awaitable):
-        raise TypeError(f"Async view functions are not supported (endpoint: {endpoint!r})")
-    return result
+    return redirect(home_url(lang), code=302)
 
 
 def create_engine(
@@ -283,7 +257,7 @@ def create_engine(
         extra_content_types: App specific content types (see ``Engine``).
 
     Returns:
-        Configured Engine instance with plugins loaded
+        Configured Engine instance with plugins loaded.
     """
     app = Engine(
         config,
@@ -305,8 +279,12 @@ def create_engine(
         """
         return _www_redirection_response(config)
 
+    def home_url(lang: LanguageCode) -> str:
+        """Return the URL of the home page in a language."""
+        return app.url_for_language("home_page", lang, _external=True)
+
     @app.route("/lang/<string:lang>", methods=["GET"])
-    def change_language(lang: str) -> Response:
+    def change_language(lang: LanguageCode) -> Response:
         """Redirect to the home page of a language.
 
         Args:
@@ -315,9 +293,9 @@ def create_engine(
         Returns:
             Redirect to the language's home URL, or 404 if the language is not configured
         """
-        return _change_language_response(config, lang)
+        return _change_language_response(config, lang, home_url)
 
-    def domainful_language_prefix(lang: str, path: str) -> Response:
+    def domainful_language_prefix(lang: LanguageCode, path: str) -> Response:
         """Redirect a URL prefixed with a language that is served without a prefix.
 
         Args:
@@ -327,9 +305,9 @@ def create_engine(
         Returns:
             Permanent redirect to the page where that language is served
         """
-        return app.redirect_to_language(lang, f"/{path}")
+        return app.localized_redirect(lang, f"/{path}")
 
-    domainful = config.site_languages.domainful_languages
+    domainful = config.language_routing.domainful_languages
     if domainful:
         prefix = f"/<{any_converter(domainful)}:lang>"
         app.add_url_rule(
@@ -342,14 +320,24 @@ def create_engine(
             f"{prefix}/<path:path>", view_func=domainful_language_prefix, methods=["GET"]
         )
 
+    def _home_page_path(language: LanguageCode) -> str:
+        return home_page_path(
+            app.db.site_config, language, config.default_language, config.blog_prefix
+        )
+
     @app.route("/", methods=["GET"], multilang=True, sitemap_provider=single_url)
     def home_page() -> ResponseReturnValue:
-        """Render the configured homepage, falling back to the blog index.
+        """Render the configured homepage.
+
+        A language without a home page path of its own shows the default language's, in its
+        own language; without that either, the blog index.
 
         Returns:
             Rendered HTML of the resolved destination, or the 404 page.
         """
-        return _home_page_response(app, config)
+        return home_page_target_response(
+            app.url_map.bind(request.host), app.view_functions, _home_page_path(app.get_locale())
+        )
 
     @app.context_processor
     def utils() -> dict[str, t.Any]:
@@ -357,33 +345,59 @@ def create_engine(
 
         Returns:
             Dictionary of template context variables including app metadata,
-            language settings, styling configuration, and helper functions
+            language settings, styling configuration, the menu, the rendered footer
+            (empty when none is configured), and helper functions
         """
         locale = app.get_locale()
         lang = config.languages.get(locale)
         flag = lang.flag if lang else ""
         country = lang.country if lang else ""
-        alternates = app.current_page_language_alternates()
+        shows_home = request.endpoint == "home_page" or is_home_target(
+            app.url_map.bind(request.host),
+            _home_page_path(locale),
+            request.endpoint,
+            request.view_args or {},
+        )
+        # The home and the page it shows are one page: both are canonically the home, and its
+        # equivalents in the other languages are their homes.
+        canonical_url = (
+            app.url_for_language("home_page", locale, _external=True)
+            if shows_home
+            else request.base_url
+        )
+        alternates = (
+            {
+                language: app.url_for_language("home_page", language, _external=True)
+                for language in config.languages
+            }
+            if shows_home
+            else app.current_page_language_alternates()
+        )
+        localized = app.db.site_config.get_localized_content(locale)
+        site_settings = SiteSettings.from_layers(app.db.site_config.get_site_config(), localized)
+        app_name = site_settings.app_name or config.app_name
         return {
-            "app_name": config.app_name,
-            "app_description": app.db.get_app_description(locale) or config.app_name,
+            "app_name": app_name,
+            "app_title": site_settings.app_title or app_name,
+            "app_description": site_settings.app_description or app_name,
             "languages": languages_dict(config.languages),
             "current_flag": flag,
             "current_lang_country": country,
             "current_language": locale,
             "default_language": config.default_language,
-            "language_url": partial(
-                language_url, config.site_languages, scheme=request.scheme, host=request.host
-            ),
             "language_alternates": alternates,
-            "language_suggestions": _language_suggestions(config, locale, alternates),
+            "canonical_url": canonical_url,
+            "language_suggestions": _language_suggestions(config, locale, alternates, home_url),
             "url_link": _url_encode,
-            "menu_items": app.db.get_menu_items_in_lang(locale),
-            "logo_url": app.db.get_logo_url(),
-            "favicon_url": app.db.get_favicon_url(),
-            "font": app.db.get_font(),
-            "primary_color": app.db.get_primary_color(),
-            "secondary_color": app.db.get_secondary_color(),
+            "url_for_language": app.url_for_language,
+            "menu_items": localized.menu_items,
+            "logo_url": site_settings.logo_url,
+            "favicon_url": site_settings.favicon_url,
+            "font": site_settings.font,
+            "primary_color": site_settings.primary_color,
+            "secondary_color": site_settings.secondary_color,
+            "footer": _rendered_footer(app, localized.footer.content),
+            "footer_collapsible": localized.footer.collapsible,
         }
 
     @app.context_processor
@@ -404,31 +418,20 @@ def create_engine(
         """
         return {"dynamic_head": app.dynamic_head}
 
-    @app.context_processor
-    def site_footer() -> dict[str, Markup | bool]:
-        """Provide the site-wide footer, rendered for the current locale, to all templates.
-
-        Returns:
-            Dictionary with the rendered ``footer`` (empty when none is configured) and
-            ``footer_collapsible``, whether readers may collapse it
-        """
-        footer = app.db.get_footer(app.get_locale())
-        return {
-            "footer": _rendered_footer(app, footer.content),
-            "footer_collapsible": footer.collapsible,
-        }
-
     @app.errorhandler(404)
-    def page_not_found(_e: HTTPException) -> tuple[str, int]:
+    def page_not_found(_e: Exception) -> tuple[str, int]:
         """Handle 404 Not Found errors.
 
         Args:
-            _e: HTTPException object containing error details (unused)
+            _e: The 404 error, or the missing item's ``NotFoundError`` (unused)
 
         Returns:
             Tuple of rendered 404 template and HTTP 404 status code
         """
         return render_template(_NOT_FOUND_TEMPLATE, title="404"), 404
+
+    # A post, page or other stored item that does not exist is a page that does not exist.
+    app.register_error_handler(NotFoundError, page_not_found)
 
     return plugify(app)
 
@@ -451,6 +454,12 @@ def _add_hsts_header(response: Response) -> Response:
     """Tell browsers to use only HTTPS for this host, on responses served over HTTPS."""
     if request.is_secure:
         response.headers["Strict-Transport-Security"] = f"max-age={_HSTS_MAX_AGE}"
+    return response
+
+
+def _add_noindex_header(response: Response) -> Response:
+    """Tell search engines not to index the response."""
+    response.headers["X-Robots-Tag"] = "noindex"
     return response
 
 
@@ -527,6 +536,9 @@ def create_app_from_config(
     if not development:
         _enforce_https(engine)
 
+    if config.noindex:
+        engine.after_request(_add_noindex_header)
+
     # Register built-in shortcodes (image, link) as the first ContentTransformerPluginBase,
     # so they run before any plugin filter and appear on the admin help page.
     _builtin_transformer = _BuiltinShortcodeTransformer({})
@@ -570,19 +582,41 @@ def create_app_from_config(
     )
 
     blog_blueprint = blog.create_blog_blueprint(
-        db=engine.db,
+        blog_repository=engine.db.blog,
         blog_prefix=config.blog_prefix,
         locale_func=engine.get_locale,
         content_transformer=engine.transform_content,
     )
-    seo_blueprint = seo.create_seo_blueprint(
-        config=engine.config,
-        languages=config.site_languages,
-        sitemap_providers=engine.sitemap_providers,
-    )
     engine.register_blueprint(login_blueprint)
     engine.register_blueprint(admin_blueprint)
     engine.register_blueprint(blog_blueprint)
+
+    def home_target_urls(languages: Iterable[LanguageCode]) -> frozenset[str]:
+        """Build the URLs of the pages the home pages of some languages show, on this host.
+
+        Args:
+            languages: Languages whose home pages to resolve
+
+        Returns:
+            The absolute URL of each page in its language.
+        """
+        paths = {
+            language: home_page_path(
+                engine.db.site_config, language, config.default_language, config.blog_prefix
+            )
+            for language in languages
+        }
+        return home_page_target_urls(
+            engine.url_map.bind(request.host), paths, engine.url_for_language
+        )
+
+    seo_blueprint = seo.create_seo_blueprint(
+        config=engine.config,
+        routing=config.language_routing,
+        sitemap_providers=engine.sitemap_providers,
+        url_for_language=engine.url_for_language,
+        home_target_urls=home_target_urls,
+    )
     engine.register_blueprint(seo_blueprint)
 
     Minify(app=engine, html=True, js=True, cssless=True)

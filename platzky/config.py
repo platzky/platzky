@@ -16,7 +16,8 @@ from platzky.attachment.constants import BLOCKED_EXTENSIONS, DEFAULT_MAX_ATTACHM
 from platzky.db.db import DBConfig
 from platzky.db.db_loader import get_db_module
 from platzky.feature_flags_wrapper import FeatureFlagSet
-from platzky.language_routing import RESERVED_PATH_SEGMENTS, SiteLanguages
+from platzky.language_routing import RESERVED_PATH_SEGMENTS, LanguageRouting
+from platzky.models import LanguageCode
 from platzky.telemetry import TelemetryConfig
 
 
@@ -49,8 +50,8 @@ class LanguageConfig(BaseModel):
         return domain
 
 
-Languages = dict[str, LanguageConfig]
-LanguagesMapping = t.Mapping[str, t.Mapping[str, str]]
+Languages = dict[LanguageCode, LanguageConfig]
+LanguagesMapping = t.Mapping[LanguageCode, t.Mapping[str, str]]
 
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 LogLevel = t.Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
@@ -168,7 +169,7 @@ class AttachmentConfig(BaseModel):
     )
 
 
-def _first_language(data: dict[str, t.Any]) -> str:
+def _first_language(data: dict[str, t.Any]) -> LanguageCode:
     """The default for DEFAULT_LANGUAGE when the config doesn't set it.
 
     That is the first configured language, in the order the config lists them, otherwise
@@ -201,6 +202,7 @@ class Config(BaseModel):
         feature_flags: Feature flag configuration
         telemetry: OpenTelemetry configuration
         attachment: Attachment handling configuration
+        noindex: Keep the whole site out of search engines
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
@@ -212,7 +214,9 @@ class Config(BaseModel):
     seo_prefix: str = Field(default="/", alias="SEO_PREFIX")
     blog_prefix: str = Field(default="/blog", alias="BLOG_PREFIX")
     languages: Languages = Field(default_factory=dict, alias="LANGUAGES")
-    default_language: str = Field(default_factory=_first_language, alias="DEFAULT_LANGUAGE")
+    default_language: LanguageCode = Field(
+        default_factory=_first_language, alias="DEFAULT_LANGUAGE"
+    )
     translation_directories: list[str] = Field(
         default_factory=list,
         alias="TRANSLATION_DIRECTORIES",
@@ -229,6 +233,7 @@ class Config(BaseModel):
         default_factory=list,
         alias="SITEMAP_EXCLUDED_PREFIXES",
     )
+    noindex: bool = Field(default=False, alias="NOINDEX")
 
     @field_validator("blog_prefix")
     @classmethod
@@ -289,11 +294,16 @@ class Config(BaseModel):
         return self
 
     @cached_property
-    def site_languages(self) -> SiteLanguages:
-        """The configured languages as URL routing sees them."""
-        return SiteLanguages(
-            domains={lang_code: language.domain for lang_code, language in self.languages.items()},
+    def language_routing(self) -> LanguageRouting:
+        """How the site's languages map to hosts and URL prefixes, the default one always in."""
+        return LanguageRouting(
+            languages=tuple(dict.fromkeys((self.default_language, *self.languages))),
             default=self.default_language,
+            language_to_domain={
+                lang_code: language.domain
+                for lang_code, language in self.languages.items()
+                if language.domain
+            },
         )
 
     @field_validator("feature_flags", mode="before")
