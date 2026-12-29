@@ -24,12 +24,12 @@ from . import comment_form
 logger = logging.getLogger(__name__)
 
 
-def _post_url(post: Post) -> str:
+def _absolute_post_url(post: Post) -> str:
     """Build the absolute address of a post in the request's language."""
     return url_for("blog.get_post", post_slug=post.slug, _external=True)
 
 
-def _with_absolute_cover_url(post: Post, post_url: str) -> Post:
+def _post_with_absolute_cover(post: Post, post_url: str) -> Post:
     """Give a post its cover image's full URL, which feed readers and link previews need.
 
     Args:
@@ -144,9 +144,9 @@ def create_blog_blueprint(
             render_template(
                 "feed.xml",
                 items=[
-                    feed_item(_with_absolute_cover_url(post, url), url)
+                    feed_item(_post_with_absolute_cover(post, url), url)
                     for post in blog_repository.posts.get_all(lang)
-                    for url in [_post_url(post)]
+                    for url in [_absolute_post_url(post)]
                 ],
                 blog_meta=blog_repository.get_meta(lang),
             )
@@ -196,7 +196,7 @@ def create_blog_blueprint(
         _abort_unless_in_language(post, locale_func())
         return render_template(
             "post.html",
-            post=_with_absolute_cover_url(post, _post_url(post)),
+            post=_post_with_absolute_cover(post, _absolute_post_url(post)),
             # Vouched for: a post body is written by someone with CMS write access.
             content=content_transformer(ContentSource(post.contentInMarkdown, MARKDOWN), POST),
             post_slug=post_slug,
