@@ -14,7 +14,7 @@ describe('Track events', () => {
     cy.get('#untracked').click();
     cy.get('#tracked-child').click();
     cy.get('@events').should('deep.equal', [
-      { name: 'kurier', props: { source: 'footer', placeType: 'park' } },
+      { name: 'signup_click', props: { source: 'footer', buttonColor: 'green' } },
     ]);
   });
 

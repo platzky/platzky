@@ -161,7 +161,7 @@ bundle has no load-order dependency on Platzky:
 
     document.dispatchEvent(
       new CustomEvent("platzky:track", {
-        detail: { name: "map_filter_used", props: { placeType: "park" } },
+        detail: { name: "filter_used", props: { filterName: "color" } },
       }),
     );
 
@@ -169,13 +169,13 @@ Markup emits it with attributes. Platzky ships ``track.js`` on every page: a
 click on an element with ``data-track``, or on anything inside it, dispatches
 the event with that attribute as ``name``. Every other ``data-track-*``
 attribute becomes a prop, with the name in camelCase (``data-track-source`` is
-``source``, ``data-track-place-type`` is ``placeType``). The part after
+``source``, ``data-track-button-color`` is ``buttonColor``). The part after
 ``data-track-`` must start with a letter, otherwise the attribute is ignored.
 Prop values from attributes are always strings.
 
 .. code-block:: html
 
-    <a href="/courier" data-track="courier_click" data-track-source="footer">Courier</a>
+    <a href="/signup" data-track="signup_click" data-track-source="footer">Sign up</a>
 
 With nested elements the nearest ``[data-track]`` ancestor wins, and an empty
 ``data-track`` sends nothing. The listener is registered in the capture phase,
